@@ -1,0 +1,589 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <title>ARCADE // Telegram Mini App</title>
+  <script src="https://telegram.org/js/telegram-web-app.js"></script>
+  <style>
+    :root {
+      --bg: #07090e;
+      --card: #0f131d;
+      --card-2: #161c2a;
+      --stroke: rgba(255, 255, 255, 0.08);
+      --text: #f3f6fc;
+      --muted: #7f8a9f;
+      --accent: #3b82f6;
+      --green: #10b981;
+      --red: #ef4444;
+      --gold: #f59e0b;
+      --purple: #8b5cf6;
+      --radius: 18px;
+    }
+
+    * { box-sizing: border-box; margin: 0; padding: 0; -webkit-tap-highlight-color: transparent; }
+
+    body {
+      background: radial-gradient(circle at 50% -10%, rgba(59, 130, 246, 0.18), transparent 55%), var(--bg);
+      color: var(--text);
+      font-family: Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      min-height: 100vh;
+      padding: 12px 12px 86px;
+      display: flex;
+      justify-content: center;
+    }
+
+    .wrap { width: 100%; max-width: 440px; display: flex; flex-direction: column; gap: 12px; }
+
+    .header {
+      display: flex; align-items: center; justify-content: space-between; gap: 10px;
+      padding: 12px 14px; background: var(--card); border: 1px solid var(--stroke); border-radius: var(--radius);
+    }
+
+    .user-box { display: flex; align-items: center; gap: 10px; min-width: 0; }
+    .avatar {
+      width: 38px; height: 38px; border-radius: 12px;
+      background: linear-gradient(135deg, var(--accent), var(--purple));
+      display: grid; place-items: center; font-weight: 800; font-size: 13px; flex-shrink: 0;
+    }
+    .user-name { font-size: 14px; font-weight: 700; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .user-id { font-size: 11px; color: var(--muted); }
+
+    .balance {
+      background: var(--card-2); border: 1px solid var(--stroke); border-radius: 999px;
+      padding: 8px 14px; font-weight: 800; font-size: 14px; color: var(--gold);
+      font-variant-numeric: tabular-nums; white-space: nowrap;
+    }
+
+    .card { background: var(--card); border: 1px solid var(--stroke); border-radius: var(--radius); padding: 14px; }
+    .title-row { display: flex; align-items: center; justify-content: space-between; margin-bottom: 12px; }
+    .title { font-size: 15px; font-weight: 800; }
+    .hint { font-size: 12px; color: var(--muted); }
+
+    .games-bar { display: grid; grid-template-columns: repeat(4, 1fr); gap: 6px; }
+    .game-pill {
+      padding: 9px 6px; border-radius: 12px; border: 1px solid var(--stroke);
+      background: var(--card-2); color: var(--muted); font-size: 12px; font-weight: 700; cursor: pointer;
+    }
+    .game-pill.active { background: rgba(59, 130, 246, 0.18); border-color: rgba(59, 130, 246, 0.45); color: #fff; }
+
+    .view { display: none; flex-direction: column; gap: 12px; }
+    .view.active { display: flex; }
+
+    .bet-row { display: flex; gap: 8px; align-items: center; margin-bottom: 12px; }
+    .input {
+      width: 100%; background: var(--card-2); border: 1px solid var(--stroke); border-radius: 12px;
+      padding: 10px 12px; color: var(--text); font-size: 14px; font-weight: 700; outline: none;
+    }
+    .input:focus { border-color: var(--accent); }
+    .q-btn {
+      background: var(--card-2); border: 1px solid var(--stroke); color: var(--text);
+      border-radius: 10px; padding: 10px 11px; font-size: 12px; font-weight: 700; cursor: pointer; white-space: nowrap;
+    }
+
+    .btn {
+      width: 100%; padding: 12px 14px; border: none; border-radius: 12px;
+      background: var(--accent); color: #fff; font-size: 14px; font-weight: 700; cursor: pointer;
+    }
+    .btn.green { background: var(--green); color: #052016; }
+    .btn.gold { background: var(--gold); color: #1f1400; }
+    .btn:disabled { opacity: 0.45; cursor: not-allowed; }
+
+    .msg { margin-top: 10px; min-height: 18px; font-size: 13px; text-align: center; color: var(--muted); }
+    .msg.ok { color: var(--green); font-weight: 700; }
+    .msg.err { color: var(--red); font-weight: 700; }
+
+    .mines-top { display: flex; gap: 6px; margin-bottom: 10px; }
+    .mines-cnt-btn {
+      flex: 1; padding: 7px; border-radius: 10px; border: 1px solid var(--stroke);
+      background: var(--card-2); color: var(--muted); font-size: 12px; font-weight: 700; cursor: pointer;
+    }
+    .mines-cnt-btn.active { border-color: var(--accent); color: #fff; background: rgba(59, 130, 246, 0.18); }
+
+    .mines-grid { display: grid; grid-template-columns: repeat(5, 1fr); gap: 8px; margin-bottom: 12px; }
+    .mine-cell {
+      aspect-ratio: 1 / 1; border-radius: 12px; border: 1px solid var(--stroke);
+      background: var(--card-2); color: var(--text); font-size: 16px; font-weight: 800;
+      cursor: pointer; display: grid; place-items: center;
+    }
+    .mine-cell.safe { background: rgba(16, 185, 129, 0.18); border-color: var(--green); color: var(--green); }
+    .mine-cell.bomb { background: rgba(239, 68, 68, 0.22); border-color: var(--red); color: var(--red); }
+    .mines-actions { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+
+    .wheel-wrap { position: relative; width: 204px; height: 204px; margin: 6px auto 14px; display: grid; place-items: center; }
+    .wheel-pointer {
+      position: absolute; top: -6px; left: 50%; transform: translateX(-50%);
+      border-left: 9px solid transparent; border-right: 9px solid transparent; border-top: 16px solid var(--gold); z-index: 3;
+    }
+    .wheel {
+      width: 100%; height: 100%; border-radius: 50%; border: 4px solid var(--stroke);
+      background: conic-gradient(#334155 0deg 60deg, #059669 60deg 120deg, #2563eb 120deg 180deg, #7c3aed 180deg 240deg, #dc2626 240deg 300deg, #d97706 300deg 360deg);
+      transition: transform 3s cubic-bezier(0.14, 0.85, 0.2, 1);
+    }
+    .wheel-center {
+      position: absolute; width: 54px; height: 54px; border-radius: 50%;
+      background: var(--card); border: 2px solid var(--stroke); display: grid; place-items: center; font-size: 11px; font-weight: 800;
+    }
+
+    .case-strip { display: grid; grid-template-columns: repeat(5, 1fr); gap: 6px; margin-bottom: 12px; }
+    .case-box { background: var(--card-2); border: 1px solid var(--stroke); border-radius: 10px; padding: 10px 4px; text-align: center; font-weight: 800; font-size: 12px; }
+    .case-box.pick { border-color: var(--gold); color: var(--gold); box-shadow: 0 0 14px rgba(245, 158, 11, 0.25); }
+
+    .dice-num { text-align: center; font-size: 38px; font-weight: 900; margin: 8px 0 12px; font-variant-numeric: tabular-nums; }
+    .dice-btns { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+
+    .promo-row { display: flex; gap: 8px; }
+    .promo-tags { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 10px; }
+    .tag { font-size: 11px; color: var(--muted); background: var(--card-2); border: 1px solid var(--stroke); padding: 4px 8px; border-radius: 8px; }
+
+    .stat-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-bottom: 12px; }
+    .stat-box { background: var(--card-2); border: 1px solid var(--stroke); border-radius: 12px; padding: 10px; }
+    .stat-box span { display: block; font-size: 11px; color: var(--muted); }
+    .stat-box strong { font-size: 16px; margin-top: 2px; display: block; }
+
+    .nav {
+      position: fixed; bottom: 10px; left: 50%; transform: translateX(-50%);
+      width: calc(100% - 24px); max-width: 440px;
+      background: rgba(15, 19, 29, 0.92); backdrop-filter: blur(14px);
+      border: 1px solid var(--stroke); border-radius: 16px; padding: 5px;
+      display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; z-index: 20;
+    }
+    .nav-btn { padding: 10px 4px; border: none; border-radius: 12px; background: transparent; color: var(--muted); font-size: 12px; font-weight: 700; cursor: pointer; }
+    .nav-btn.active { background: var(--card-2); color: var(--text); }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <header class="header">
+      <div class="user-box">
+        <div class="avatar" id="avatar">TG</div>
+        <div>
+          <div class="user-name" id="uname">Загрузка...</div>
+          <div class="user-id" id="uid">ID —</div>
+        </div>
+      </div>
+      <div class="balance" id="balance">0.00</div>
+    </header>
+
+    <!-- Игры -->
+    <section class="view active" id="tab-games">
+      <div class="games-bar">
+        <button class="game-pill active" onclick="setGame('mines', this)">Мины</button>
+        <button class="game-pill" onclick="setGame('wheel', this)">Колесо</button>
+        <button class="game-pill" onclick="setGame('case', this)">Кейс</button>
+        <button class="game-pill" onclick="setGame('dice', this)">Dice</button>
+      </div>
+
+      <!-- Мины -->
+      <div class="card game-panel" id="game-mines">
+        <div class="title-row">
+          <div class="title">Мины</div>
+          <div class="hint" id="mines-mult">x1.00</div>
+        </div>
+
+        <div class="mines-top">
+          <button class="mines-cnt-btn active" onclick="chooseMines(3, this)">3 мины</button>
+          <button class="mines-cnt-btn" onclick="chooseMines(5, this)">5 мин</button>
+          <button class="mines-cnt-btn" onclick="chooseMines(10, this)">10 мин</button>
+        </div>
+
+        <div class="bet-row">
+          <input class="input" id="mines-bet" type="number" min="1" step="1" value="10" />
+          <button class="q-btn" onclick="setBet('mines-bet', 0.5)">1/2</button>
+          <button class="q-btn" onclick="setBet('mines-bet', 2)">x2</button>
+        </div>
+
+        <div class="mines-grid" id="mines-grid"></div>
+
+        <div class="mines-actions">
+          <button class="btn green" id="mines-start" onclick="startMines()">Старт</button>
+          <button class="btn gold" id="mines-cashout" onclick="cashoutMines()" disabled>Забрать</button>
+        </div>
+        <div class="msg" id="mines-msg">Нажмите «Старт» для начала раунда</div>
+      </div>
+
+      <!-- Колесо -->
+      <div class="card game-panel" id="game-wheel" style="display:none;">
+        <div class="title-row">
+          <div class="title">Колесо множителей</div>
+          <div class="hint">x0 / x1.2 / x1.5 / x2 / x3 / x5</div>
+        </div>
+
+        <div class="bet-row">
+          <input class="input" id="wheel-bet" type="number" min="1" step="1" value="10" />
+          <button class="q-btn" onclick="setBet('wheel-bet', 0.5)">1/2</button>
+          <button class="q-btn" onclick="setBet('wheel-bet', 2)">x2</button>
+        </div>
+
+        <div class="wheel-wrap">
+          <div class="wheel-pointer"></div>
+          <div class="wheel" id="wheel"></div>
+          <div class="wheel-center">SPIN</div>
+        </div>
+
+        <button class="btn" id="wheel-btn" onclick="spinWheel()">Крутить колесо</button>
+        <div class="msg" id="wheel-msg">Выберите ставку и крутите</div>
+      </div>
+
+      <!-- Кейс -->
+      <div class="card game-panel" id="game-case" style="display:none;">
+        <div class="title-row">
+          <div class="title">Кейс</div>
+          <div class="hint">Цена: 20.00</div>
+        </div>
+
+        <div class="case-strip" id="case-strip">
+          <div class="case-box">x0.4</div>
+          <div class="case-box">x0.8</div>
+          <div class="case-box">x1.5</div>
+          <div class="case-box">x2.5</div>
+          <div class="case-box">x5.0</div>
+        </div>
+
+        <button class="btn gold" id="case-btn" onclick="openCase()">Открыть за 20.00</button>
+        <div class="msg" id="case-msg">Испытайте удачу</div>
+      </div>
+
+      <!-- Dice -->
+      <div class="card game-panel" id="game-dice" style="display:none;">
+        <div class="title-row">
+          <div class="title">Dice (1–100)</div>
+          <div class="hint">Выигрыш x1.9</div>
+        </div>
+
+        <div class="bet-row">
+          <input class="input" id="dice-bet" type="number" min="1" step="1" value="10" />
+          <button class="q-btn" onclick="setBet('dice-bet', 0.5)">1/2</button>
+          <button class="q-btn" onclick="setBet('dice-bet', 2)">x2</button>
+        </div>
+
+        <div class="dice-num" id="dice-num">—</div>
+
+        <div class="dice-btns">
+          <button class="btn green" onclick="playDice('low')">Меньше 50</button>
+          <button class="btn" onclick="playDice('high')">Больше 50</button>
+        </div>
+        <div class="msg" id="dice-msg">Выберите диапазон</div>
+      </div>
+    </section>
+
+    <!-- Промокоды -->
+    <section class="view" id="tab-promo">
+      <div class="card">
+        <div class="title-row">
+          <div class="title">Промокоды</div>
+          <div class="hint">Бонус к балансу</div>
+        </div>
+        <div class="promo-row">
+          <input class="input" id="promo-input" type="text" placeholder="Введите промокод..." />
+          <button class="btn green" style="width:auto; padding:0 18px;" onclick="applyPromo()">ОК</button>
+        </div>
+        <div class="promo-tags">
+          <span class="tag">START50 (+50)</span>
+          <span class="tag">DARK100 (+100)</span>
+          <span class="tag">VIP250 (+250)</span>
+        </div>
+        <div class="msg" id="promo-msg">Каждый код можно активировать один раз</div>
+      </div>
+    </section>
+
+    <!-- Профиль и рефералы -->
+    <section class="view" id="tab-profile">
+      <div class="card">
+        <div class="title-row">
+          <div class="title">Профиль и рефералы</div>
+          <div class="hint">+25 за друга</div>
+        </div>
+        <div class="stat-grid">
+          <div class="stat-box"><span>Сыграно игр</span><strong id="stat-games">0</strong></div>
+          <div class="stat-box"><span>Рефералов</span><strong id="stat-refs">0</strong></div>
+        </div>
+        <div class="promo-row">
+          <input class="input" id="ref-link" type="text" readonly />
+          <button class="btn" style="width:auto; padding:0 14px;" onclick="copyRef()">Копировать</button>
+        </div>
+        <div class="msg" id="profile-msg"></div>
+      </div>
+    </section>
+  </div>
+
+  <nav class="nav">
+    <button class="nav-btn active" onclick="switchTab('games', this)">Игры</button>
+    <button class="nav-btn" onclick="switchTab('promo', this)">Промокоды</button>
+    <button class="nav-btn" onclick="switchTab('profile', this)">Профиль</button>
+  </nav>
+
+  <script>
+    const tg = window.Telegram?.WebApp;
+    if (tg) {
+      tg.ready();
+      tg.expand();
+      tg.setHeaderColor?.("#07090e");
+      tg.setBackgroundColor?.("#07090e");
+    }
+
+    const initData = tg?.initData || "";
+
+    async function api(path, payload = null) {
+      const opts = {
+        method: payload ? "POST" : "GET",
+        headers: {
+          "Content-Type": "application/json",
+          "X-Telegram-Init-Data": initData
+        }
+      };
+      if (payload) opts.body = JSON.stringify(payload);
+      const res = await fetch(path, opts);
+      const data = await res.json();
+      if (!res.ok || !data.ok) {
+        throw new Error(data.error || "Ошибка запроса");
+      }
+      return data;
+    }
+
+    function setBalance(val) {
+      document.getElementById("balance").textContent = Number(val).toFixed(2);
+    }
+
+    function setMsg(id, text, type = "") {
+      const el = document.getElementById(id);
+      el.textContent = text;
+      el.className = `msg ${type}`.trim();
+    }
+
+    function setBet(inputId, factor) {
+      const inp = document.getElementById(inputId);
+      inp.value = Math.max(1, Math.floor((Number(inp.value) || 1) * factor));
+    }
+
+    function switchTab(tab, btn) {
+      document.querySelectorAll(".nav-btn").forEach(b => b.classList.remove("active"));
+      btn.classList.add("active");
+      document.querySelectorAll(".view").forEach(v => v.classList.remove("active"));
+      document.getElementById(`tab-${tab}`).classList.add("active");
+    }
+
+    function setGame(game, btn) {
+      document.querySelectorAll(".game-pill").forEach(b => b.classList.remove("active"));
+      btn.classList.add("active");
+      document.querySelectorAll(".game-panel").forEach(p => p.style.display = "none");
+      document.getElementById(`game-${game}`).style.display = "block";
+    }
+
+    async function loadMe() {
+      try {
+        const data = await api("/api/me");
+        const u = data.user;
+        const label = u.username ? `@${u.username}` : u.first_name;
+        document.getElementById("uname").textContent = label;
+        document.getElementById("uid").textContent = `ID ${u.user_id}`;
+        document.getElementById("avatar").textContent = label.replace("@", "").slice(0, 2).toUpperCase();
+        document.getElementById("stat-games").textContent = u.games_played;
+        document.getElementById("stat-refs").textContent = u.referrals;
+        document.getElementById("ref-link").value = u.ref_link;
+        setBalance(u.balance);
+      } catch (e) {
+        document.getElementById("uname").textContent = "Только в Telegram";
+        setMsg("mines-msg", e.message, "err");
+      }
+    }
+
+    /* --- MINES --- */
+    let minesCount = 3;
+    let minesGameId = null;
+    let minesOpenedSet = new Set();
+    let minesBombsSet = new Set();
+
+    function chooseMines(cnt, btn) {
+      if (minesGameId) return;
+      minesCount = cnt;
+      document.querySelectorAll(".mines-cnt-btn").forEach(b => b.classList.remove("active"));
+      btn.classList.add("active");
+    }
+
+    function drawMines(showBombs = false) {
+      const grid = document.getElementById("mines-grid");
+      grid.innerHTML = "";
+      for (let i = 0; i < 25; i++) {
+        const cell = document.createElement("button");
+        cell.className = "mine-cell";
+        if (minesOpenedSet.has(i)) {
+          cell.classList.add("safe");
+          cell.textContent = "💎";
+        } else if (showBombs && minesBombsSet.has(i)) {
+          cell.classList.add("bomb");
+          cell.textContent = "💣";
+        } else {
+          cell.textContent = "•";
+        }
+        cell.onclick = () => stepMines(i);
+        grid.appendChild(cell);
+      }
+    }
+
+    async function startMines() {
+      const bet = Number(document.getElementById("mines-bet").value);
+      try {
+        const data = await api("/api/mines/start", { bet, mines: minesCount });
+        minesGameId = data.game_id;
+        minesOpenedSet = new Set();
+        minesBombsSet = new Set();
+        setBalance(data.balance);
+        document.getElementById("mines-start").disabled = true;
+        document.getElementById("mines-cashout").disabled = true;
+        document.getElementById("mines-mult").textContent = "x1.00";
+        drawMines(false);
+        setMsg("mines-msg", "Открывайте безопасные клетки");
+      } catch (e) {
+        setMsg("mines-msg", e.message, "err");
+      }
+    }
+
+    async function stepMines(cell) {
+      if (!minesGameId || minesOpenedSet.has(cell)) return;
+      try {
+        const data = await api("/api/mines/step", { game_id: minesGameId, cell });
+        if (data.status === "boom") {
+          minesBombsSet = new Set(data.bombs);
+          minesGameId = null;
+          setBalance(data.balance);
+          drawMines(true);
+          document.getElementById("mines-start").disabled = false;
+          document.getElementById("mines-cashout").disabled = true;
+          setMsg("mines-msg", "Мина! Раунд завершён", "err");
+        } else {
+          minesOpenedSet = new Set(data.opened);
+          drawMines(false);
+          document.getElementById("mines-mult").textContent = `x${data.multiplier.toFixed(2)}`;
+          document.getElementById("mines-cashout").disabled = false;
+          setMsg("mines-msg", `К выплате: ${data.payout.toFixed(2)}`, "ok");
+        }
+      } catch (e) {
+        setMsg("mines-msg", e.message, "err");
+      }
+    }
+
+    async function cashoutMines() {
+      if (!minesGameId) return;
+      try {
+        const data = await api("/api/mines/cashout", { game_id: minesGameId });
+        minesBombsSet = new Set(data.bombs);
+        minesGameId = null;
+        setBalance(data.balance);
+        drawMines(true);
+        document.getElementById("mines-start").disabled = false;
+        document.getElementById("mines-cashout").disabled = true;
+        setMsg("mines-msg", `Вы забрали +${data.win.toFixed(2)}!`, "ok");
+      } catch (e) {
+        setMsg("mines-msg", e.message, "err");
+      }
+    }
+
+    /* --- WHEEL --- */
+    let wheelDeg = 0;
+    let wheelBusy = false;
+    const SECTOR_ANGLES = [30, 90, 150, 210, 270, 330];
+
+    async function spinWheel() {
+      if (wheelBusy) return;
+      const bet = Number(document.getElementById("wheel-bet").value);
+      wheelBusy = true;
+      document.getElementById("wheel-btn").disabled = true;
+      try {
+        const data = await api("/api/wheel", { bet });
+        const targetDeg = SECTOR_ANGLES[data.sector] ?? 30;
+        const curMod = ((wheelDeg % 360) + 360) % 360;
+        const wantMod = (360 - targetDeg) % 360;
+        wheelDeg += ((wantMod - curMod + 360) % 360) + 360 * 5;
+        document.getElementById("wheel").style.transform = `rotate(${wheelDeg}deg)`;
+
+        setTimeout(() => {
+          setBalance(data.balance);
+          if (data.win > 0) {
+            setMsg("wheel-msg", `Выпало x${data.mult}! Выигрыш: +${data.win.toFixed(2)}`, "ok");
+          } else {
+            setMsg("wheel-msg", "Выпало x0. Попробуйте ещё", "err");
+          }
+          document.getElementById("wheel-btn").disabled = false;
+          wheelBusy = false;
+        }, 3050);
+      } catch (e) {
+        setMsg("wheel-msg", e.message, "err");
+        document.getElementById("wheel-btn").disabled = false;
+        wheelBusy = false;
+      }
+    }
+
+    /* --- CASE --- */
+    let caseBusy = false;
+    async function openCase() {
+      if (caseBusy) return;
+      caseBusy = true;
+      document.getElementById("case-btn").disabled = true;
+      try {
+        const data = await api("/api/case", {});
+        const boxes = [...document.querySelectorAll(".case-box")];
+        const targetIdx = Math.max(0, boxes.findIndex(b => b.textContent === data.drop.label));
+        let ticks = 0;
+        const timer = setInterval(() => {
+          boxes.forEach(b => b.classList.remove("pick"));
+          boxes[ticks % boxes.length].classList.add("pick");
+          ticks++;
+          if (ticks > 12 && (ticks - 1) % boxes.length === targetIdx) {
+            clearInterval(timer);
+            boxes.forEach(b => b.classList.remove("pick"));
+            boxes[targetIdx].classList.add("pick");
+            setBalance(data.balance);
+            setMsg("case-msg", `Дроп ${data.drop.label}: получено ${data.win.toFixed(2)}`, data.win >= 20 ? "ok" : "");
+            document.getElementById("case-btn").disabled = false;
+            caseBusy = false;
+          }
+        }, 90);
+      } catch (e) {
+        setMsg("case-msg", e.message, "err");
+        document.getElementById("case-btn").disabled = false;
+        caseBusy = false;
+      }
+    }
+
+    /* --- DICE --- */
+    async function playDice(mode) {
+      const bet = Number(document.getElementById("dice-bet").value);
+      try {
+        const data = await api("/api/dice", { bet, mode });
+        document.getElementById("dice-num").textContent = data.roll;
+        setBalance(data.balance);
+        if (data.won) {
+          setMsg("dice-msg", `Число ${data.roll}! Победа: +${data.win.toFixed(2)}`, "ok");
+        } else {
+          setMsg("dice-msg", `Число ${data.roll}. Не угадали`, "err");
+        }
+      } catch (e) {
+        setMsg("dice-msg", e.message, "err");
+      }
+    }
+
+    /* --- PROMO --- */
+    async function applyPromo() {
+      const code = document.getElementById("promo-input").value.trim().toUpperCase();
+      try {
+        const data = await api("/api/promo", { code });
+        setBalance(data.balance);
+        document.getElementById("promo-input").value = "";
+        setMsg("promo-msg", `Промокод активирован: +${data.bonus.toFixed(2)}!`, "ok");
+      } catch (e) {
+        setMsg("promo-msg", e.message, "err");
+      }
+    }
+
+    function copyRef() {
+      const inp = document.getElementById("ref-link");
+      navigator.clipboard?.writeText(inp.value).catch(() => {});
+      setMsg("profile-msg", "Ссылка скопирована", "ok");
+    }
+
+    drawMines(false);
+    loadMe();
+  </script>
+</body>
+</html>
