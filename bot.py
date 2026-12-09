@@ -1,15 +1,22 @@
 import asyncio
 import hashlib
 import hmac
+import html
 import json
+import logging
 import os
 import random
+import re
+import signal
 import sqlite3
+import sys
 import time
 import urllib.parse
 import uuid
+from pathlib import Path
+
 from aiohttp import web
-from aiogram import Bot, Dispatcher, F
+from aiogram import Bot, Dispatcher
 from aiogram.filters import CommandStart
 from aiogram.types import (
     InlineKeyboardButton,
@@ -17,12 +24,54 @@ from aiogram.types import (
     Message,
     WebAppInfo,
 )
+from aiogram.webhook.aiohttp_server import SimpleRequestHandler
+
+for _stream in (sys.stdout, sys.stderr):
+    try:
+        _stream.reconfigure(line_buffering=True)
+    except Exception:
+        pass
+
+logging.basicConfig(
+    level=logging.INFO,
+    format="%(asctime)s [%(levelname)s] %(name)s: %(message)s",
+    stream=sys.stdout,
+    force=True,
+)
+logger = logging.getLogger("manyup")
 
 # ================= НАСТРОЙКИ =================
-BOT_TOKEN = os.getenv("BOT_TOKEN", "ВСТАВЬТЕ_ТОКЕН_ОТ_BOTFATHER")
-# Публичный HTTPS-адрес (через ngrok, cloudflared или ваш домен)
-WEBAPP_URL = os.getenv("WEBAPP_URL", "https://ваш-домен.ngrok-free.app")
-PORT = int(os.getenv("PORT", "8080"))
+BASE_DIR = Path(__file__).resolve().parent
+INDEX_PATH = BASE_DIR / "index.html"
+DEFAULT_WEBAPP_URL = "https://manyup.onrender.com"
+
+
+def clean_env(name: str, default: str = "") -> str:
+    val = os.getenv(name)
+    if val is None:
+        return default
+    return val.strip().strip('"').strip("'").strip()
+
+
+def normalize_webapp_url(raw_url: str) -> str:
+    url = (raw_url or "").strip().strip('"').strip("'").strip()
+    # Защита от дублирования вида https://site.com(https://site.com) или [text](https://site.com)
+    md_match = re.search(r"\((https?://[^)\s]+)\)", url)
+    if md_match and (url.startswith("[") or url.startswith("http")):
+        url = md_match.group(1).strip()
+    if not url or "ваш-домен" in url:
+        url = clean_env("RENDER_EXTERNAL_URL") or DEFAULT_WEBAPP_URL
+    return url.rstrip("/")
+
+
+BOT_TOKEN = clean_env("BOT_TOKEN")
+WEBAPP_URL = normalize_webapp_url(
+    clean_env("WEBAPP_URL") or clean_env("RENDER_EXTERNAL_URL") or DEFAULT_WEBAPP_URL
+)
+PORT = int(clean_env("PORT", "8080") or "8080")
+DB_PATH = Path(clean_env("DB_PATH") or str(BASE_DIR / "arcade.db"))
+BOT_MODE = clean_env("BOT_MODE", "auto").lower()
+WEBHOOK_PATH = "/webhook"
 
 START_BALANCE = 100.0
 REF_BONUS = 25.0
@@ -34,11 +83,22 @@ PROMOCODES = {
 }
 
 # ================= БАЗА ДАННЫХ =================
-conn = sqlite3.connect("arcade.db", check_same_thread=False)
-conn.row_factory = sqlite3.Row
-cur = conn.cursor()
+conn: sqlite3.Connection | None = None
+cur: sqlite3.Cursor | None = None
 
-cur.executescript("""
+
+def init_db() -> None:
+    global conn, cur
+    if conn is not None and cur is not None:
+        return
+    DB_PATH.parent.mkdir(parents=True, exist_ok=True)
+    conn = sqlite3.connect(DB_PATH, check_same_thread=False, timeout=30.0)
+    conn.row_factory = sqlite3.Row
+    cur = conn.cursor()
+    cur.execute("PRAGMA journal_mode=WAL;")
+    cur.execute("PRAGMA busy_timeout=5000;")
+
+    cur.executescript("""
 CREATE TABLE IF NOT EXISTS users (
     user_id INTEGER PRIMARY KEY,
     username TEXT,
@@ -66,10 +126,12 @@ CREATE TABLE IF NOT EXISTS mines_games (
     active INTEGER DEFAULT 1
 );
 """)
-conn.commit()
+    conn.commit()
+    logger.info("SQLite база инициализирована: %s", DB_PATH)
 
 
 def get_or_create_user(user_id: int, username: str = "", first_name: str = "Игрок", referrer_id: int | None = None):
+    init_db()
     cur.execute("SELECT * FROM users WHERE user_id = ?", (user_id,))
     row = cur.fetchone()
     if row:
@@ -104,9 +166,12 @@ def get_ref_count(user_id: int) -> int:
 
 # ================= ПРОВЕРКА TELEGRAM INITDATA =================
 def verify_telegram_init_data(init_data: str) -> dict | None:
-    if not init_data:
+    if not init_data or not BOT_TOKEN:
         return None
-    parsed = dict(urllib.parse.parse_qsl(init_data, strict_parsing=True))
+    try:
+        parsed = dict(urllib.parse.parse_qsl(init_data, strict_parsing=True))
+    except ValueError:
+        return None
     received_hash = parsed.pop("hash", None)
     if not received_hash:
         return None
@@ -137,45 +202,77 @@ def auth_user(request: web.Request) -> dict | None:
 
 
 # ================= TELEGRAM БОТ =================
-bot = Bot(token=BOT_TOKEN)
 dp = Dispatcher()
+bot: Bot | None = None
+BOT_USERNAME: str | None = None
 
 
 @dp.message(CommandStart())
 async def cmd_start(message: Message):
+    if not message.from_user:
+        return
+    user_id = message.from_user.id
+    username = message.from_user.username or ""
+    first_name = message.from_user.first_name or "Игрок"
+    logger.info("Получена команда /start: user_id=%s username=%r text=%r", user_id, username, message.text)
+
     parts = (message.text or "").split(maxsplit=1)
     ref_id = int(parts[1]) if len(parts) > 1 and parts[1].isdigit() else None
-    user = get_or_create_user(
-        user_id=message.from_user.id,
-        username=message.from_user.username or "",
-        first_name=message.from_user.first_name or "Игрок",
-        referrer_id=ref_id,
-    )
 
-    kb = InlineKeyboardMarkup(
-        inline_keyboard=[
-            [InlineKeyboardButton(text="🎮 Открыть Mini App", web_app=WebAppInfo(url=WEBAPP_URL))]
-        ]
-    )
-    await message.answer(
-        f"Привет, <b>{user['first_name']}</b>!\n"
-        f"Баланс: <b>{user['balance']:.2f}</b>\n\n"
-        f"Нажмите кнопку ниже, чтобы запустить игры и промокоды.",
-        reply_markup=kb,
-        parse_mode="HTML",
-    )
+    try:
+        user = get_or_create_user(
+            user_id=user_id,
+            username=username,
+            first_name=first_name,
+            referrer_id=ref_id,
+        )
+        safe_name = html.escape(str(user["first_name"] or "Игрок"))
+
+        kb = InlineKeyboardMarkup(
+            inline_keyboard=[
+                [InlineKeyboardButton(text="🎮 Открыть Mini App", web_app=WebAppInfo(url=WEBAPP_URL))]
+            ]
+        )
+        await message.answer(
+            f"Привет, <b>{safe_name}</b>!\n"
+            f"Баланс: <b>{user['balance']:.2f}</b>\n\n"
+            f"Нажмите кнопку ниже, чтобы запустить игры и промокоды.",
+            reply_markup=kb,
+            parse_mode="HTML",
+        )
+        logger.info("Ответ на /start отправлен: user_id=%s webapp_url=%s", user_id, WEBAPP_URL)
+    except Exception:
+        logger.exception("Ошибка при обработке /start для user_id=%s", user_id)
 
 
 # ================= API ДЛЯ MINI APP =================
 async def serve_index(request: web.Request):
-    return web.FileResponse("index.html")
+    if not INDEX_PATH.exists():
+        logger.error("Файл index.html не найден: %s", INDEX_PATH)
+        return web.Response(text="index.html not found", status=404)
+    return web.FileResponse(INDEX_PATH)
+
+
+async def health(request: web.Request):
+    return web.json_response({
+        "ok": True,
+        "mode": request.app.get("bot_mode"),
+        "bot_username": BOT_USERNAME,
+        "webapp_url": WEBAPP_URL,
+    })
 
 
 async def api_me(request: web.Request):
     user = auth_user(request)
     if not user:
         return web.json_response({"ok": False, "error": "Откройте приложение внутри Telegram"}, status=401)
-    bot_info = await bot.get_me()
+    username = BOT_USERNAME
+    if not username:
+        active_bot = request.app.get("bot") or bot
+        if active_bot is None:
+            return web.json_response({"ok": False, "error": "Бот не инициализирован"}, status=503)
+        bot_info = await active_bot.get_me()
+        username = bot_info.username
     return web.json_response({
         "ok": True,
         "user": {
@@ -185,7 +282,7 @@ async def api_me(request: web.Request):
             "balance": round(user["balance"], 2),
             "games_played": user["games_played"],
             "referrals": get_ref_count(user["user_id"]),
-            "ref_link": f"https://t.me/{bot_info.username}?start={user['user_id']}",
+            "ref_link": f"https://t.me/{username}?start={user['user_id']}",
         },
     })
 
@@ -437,9 +534,53 @@ async def api_dice(request: web.Request):
 
 
 # ================= ЗАПУСК СЕРВЕРА И БОТА =================
+def resolve_bot_mode() -> str:
+    if BOT_MODE in ("webhook", "polling"):
+        return BOT_MODE
+    is_render = bool(clean_env("RENDER") or clean_env("RENDER_EXTERNAL_URL"))
+    if is_render and WEBAPP_URL.startswith("https://"):
+        return "webhook"
+    return "polling"
+
+
+def build_webhook_secret(token: str) -> str:
+    return hashlib.sha256(f"{token}:manyup-webhook".encode()).hexdigest()[:32]
+
+
 async def main():
+    global bot, BOT_USERNAME
+
+    if not BOT_TOKEN or BOT_TOKEN == "ВСТАВЬТЕ_ТОКЕН_ОТ_BOTFATHER":
+        logger.critical("BOT_TOKEN не задан! Укажите корректный токен в переменной окружения BOT_TOKEN.")
+        raise RuntimeError("BOT_TOKEN is not configured")
+
+    if not WEBAPP_URL.startswith("https://"):
+        logger.warning("WEBAPP_URL не начинается с https:// (%s) — Telegram Mini App требует HTTPS!", WEBAPP_URL)
+
+    mode = resolve_bot_mode()
+    token_prefix = BOT_TOKEN.split(":", 1)[0] if ":" in BOT_TOKEN else "invalid"
+    logger.info(
+        "Запуск сервиса: mode=%s, token_id=%s, port=%s, webapp_url=%s, db_path=%s",
+        mode,
+        token_prefix,
+        PORT,
+        WEBAPP_URL,
+        DB_PATH,
+    )
+
+    init_db()
+
+    try:
+        bot = Bot(token=BOT_TOKEN)
+    except Exception as exc:
+        logger.critical("Некорректный формат BOT_TOKEN: %s", exc)
+        raise
+
     app = web.Application()
+    app["bot"] = bot
+    app["bot_mode"] = mode
     app.router.add_get("/", serve_index)
+    app.router.add_get("/health", health)
     app.router.add_get("/api/me", api_me)
     app.router.add_post("/api/promo", api_promo)
     app.router.add_post("/api/mines/start", api_mines_start)
@@ -449,14 +590,61 @@ async def main():
     app.router.add_post("/api/case", api_case)
     app.router.add_post("/api/dice", api_dice)
 
+    webhook_secret = build_webhook_secret(BOT_TOKEN)
+    if mode == "webhook":
+        webhook_handler = SimpleRequestHandler(
+            dispatcher=dp,
+            bot=bot,
+            secret_token=webhook_secret,
+            handle_in_background=False,
+        )
+        webhook_handler.register(app, path=WEBHOOK_PATH)
+
     runner = web.AppRunner(app)
     await runner.setup()
     site = web.TCPSite(runner, "0.0.0.0", PORT)
     await site.start()
-    print(f"WebApp сервер запущен на http://127.0.0.1:{PORT}")
+    logger.info("WebApp сервер запущен на http://0.0.0.0:%s", PORT)
 
-    await dp.start_polling(bot)
+    try:
+        me = await bot.get_me()
+        BOT_USERNAME = me.username
+        logger.info("Бот авторизован в Telegram: @%s (id=%s)", me.username, me.id)
+
+        if mode == "webhook":
+            webhook_url = f"{WEBAPP_URL}{WEBHOOK_PATH}"
+            await bot.set_webhook(
+                url=webhook_url,
+                secret_token=webhook_secret,
+                drop_pending_updates=False,
+                allowed_updates=dp.resolve_used_update_types(),
+            )
+            logger.info("Webhook установлен: %s", webhook_url)
+
+            stop_event = asyncio.Event()
+            loop = asyncio.get_running_loop()
+            for sig in (signal.SIGINT, signal.SIGTERM):
+                try:
+                    loop.add_signal_handler(sig, stop_event.set)
+                except NotImplementedError:
+                    pass
+            await stop_event.wait()
+        else:
+            webhook_info = await bot.get_webhook_info()
+            if webhook_info.url:
+                logger.warning("Обнаружен активный webhook (%s), удаляем перед polling...", webhook_info.url)
+            await bot.delete_webhook(drop_pending_updates=True)
+            logger.info("Webhook сброшен (drop_pending_updates=True), запускаем polling...")
+
+            await dp.start_polling(bot, close_bot_session=False)
+    finally:
+        logger.info("Остановка сервера и закрытие сессии бота...")
+        await runner.cleanup()
+        await bot.session.close()
 
 
 if __name__ == "__main__":
-    asyncio.run(main())
+    try:
+        asyncio.run(main())
+    except KeyboardInterrupt:
+        logger.info("Остановлено пользователем")
