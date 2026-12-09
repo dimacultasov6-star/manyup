@@ -102,7 +102,7 @@ WHEEL_SECTORS = [
 CASE_TIERS = {
     "start": {
         "id": "start",
-        "name": "Starter Case",
+        "name": "Базовый",
         "price": 20.0,
         "items": [
             {"label": "x0.4", "mult": 0.4, "rarity": "common", "weight": 34},
@@ -114,7 +114,7 @@ CASE_TIERS = {
     },
     "pro": {
         "id": "pro",
-        "name": "Cyber Case",
+        "name": "Премиум",
         "price": 50.0,
         "items": [
             {"label": "x0.3", "mult": 0.3, "rarity": "common", "weight": 32},
@@ -126,7 +126,7 @@ CASE_TIERS = {
     },
     "vip": {
         "id": "vip",
-        "name": "Royal Case",
+        "name": "VIP",
         "price": 150.0,
         "items": [
             {"label": "x0.2", "mult": 0.2, "rarity": "common", "weight": 30},
@@ -437,15 +437,15 @@ BOT_USERNAME: str | None = None
 
 def build_main_keyboard(bot_username: str | None, user_id: int) -> InlineKeyboardMarkup:
     rows = [
-        [InlineKeyboardButton(text="🎮 Открыть ManyUP", web_app=WebAppInfo(url=WEBAPP_URL))]
+        [InlineKeyboardButton(text="Открыть ManyUP", web_app=WebAppInfo(url=WEBAPP_URL))]
     ]
     if bot_username:
         ref_url = f"https://t.me/{bot_username}?start={user_id}"
         share_url = (
             "https://t.me/share/url?"
-            + urllib.parse.urlencode({"url": ref_url, "text": "Залетай в ManyUP — аркада, кейсы и бонус 100.00!"})
+            + urllib.parse.urlencode({"url": ref_url, "text": "Заходи в ManyUP — бонус 100 ₽ на старте"})
         )
-        rows.append([InlineKeyboardButton(text="👥 Пригласить друга (+25)", url=share_url)])
+        rows.append([InlineKeyboardButton(text="Пригласить друга (+25 ₽)", url=share_url)])
     return InlineKeyboardMarkup(inline_keyboard=rows)
 
 
@@ -473,12 +473,10 @@ async def cmd_start(message: Message):
         kb = build_main_keyboard(BOT_USERNAME, user_id)
 
         await message.answer(
-            f"👋 Привет, <b>{safe_name}</b>! Добро пожаловать в <b>ManyUP</b>\n\n"
-            f"💰 Баланс: <b>{user['balance']:.2f}</b>\n"
-            f"🎮 Сыграно игр: <b>{user['games_played']}</b>\n"
-            f"👥 Рефералов: <b>{refs}</b>\n\n"
-            f"🔥 Внутри: <b>Мины, Колесо, Кейсы, Dice, Ракета</b>, ежедневный бонус и промокоды.\n"
-            f"🎁 Промокод для старта: <code>START50</code>",
+            f"Привет, <b>{safe_name}</b>.\n\n"
+            f"Баланс: <b>{user['balance']:.2f} ₽</b>\n"
+            f"Игр сыграно: <b>{user['games_played']}</b> | Друзей: <b>{refs}</b>\n\n"
+            f"Стартовый промокод: <code>START50</code>",
             reply_markup=kb,
             parse_mode="HTML",
         )
@@ -499,11 +497,11 @@ async def cmd_balance(message: Message):
     refs = get_ref_count(user["user_id"])
     kb = build_main_keyboard(BOT_USERNAME, user["user_id"])
     await message.answer(
-        f"💳 <b>Ваш профиль</b>\n\n"
-        f"💰 Баланс: <b>{user['balance']:.2f}</b>\n"
-        f"🎮 Игр сыграно: <b>{user['games_played']}</b>\n"
-        f"🏆 Лучший выигрыш: <b>{float(user.get('best_win') or 0):.2f}</b>\n"
-        f"👥 Рефералов: <b>{refs}</b>",
+        f"<b>Профиль</b>\n\n"
+        f"Баланс: <b>{user['balance']:.2f} ₽</b>\n"
+        f"Игр сыграно: <b>{user['games_played']}</b>\n"
+        f"Макс. выигрыш: <b>{float(user.get('best_win') or 0):.2f} ₽</b>\n"
+        f"Рефералов: <b>{refs}</b>",
         reply_markup=kb,
         parse_mode="HTML",
     )
@@ -515,12 +513,11 @@ async def cmd_bonus(message: Message):
         return
     kb = build_main_keyboard(BOT_USERNAME, message.from_user.id)
     await message.answer(
-        "🎁 <b>Бонусы и промокоды</b>\n\n"
-        "Активируйте во вкладке <b>Бонусы</b> внутри Mini App:\n"
-        "• <code>START50</code> — +50.00\n"
-        "• <code>DARK100</code> — +100.00\n"
-        "• <code>VIP250</code> — +250.00\n\n"
-        "📅 Плюс ежедневный бонус каждые 24 часа и <b>+25.00</b> за каждого друга!",
+        "<b>Промокоды и бонусы</b>\n\n"
+        "• <code>START50</code> (+50 ₽)\n"
+        "• <code>DARK100</code> (+100 ₽)\n"
+        "• <code>VIP250</code> (+250 ₽)\n\n"
+        "Ежедневный бонус доступен каждые 24 часа в разделе «Бонусы».",
         reply_markup=kb,
         parse_mode="HTML",
     )
