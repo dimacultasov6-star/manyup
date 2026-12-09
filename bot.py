@@ -4,6 +4,7 @@ import hmac
 import html
 import json
 import logging
+import math
 import os
 import random
 import re
@@ -17,10 +18,12 @@ from pathlib import Path
 
 from aiohttp import web
 from aiogram import Bot, Dispatcher
-from aiogram.filters import CommandStart
+from aiogram.filters import Command, CommandStart
 from aiogram.types import (
+    BotCommand,
     InlineKeyboardButton,
     InlineKeyboardMarkup,
+    MenuButtonWebApp,
     Message,
     WebAppInfo,
 )
@@ -55,7 +58,6 @@ def clean_env(name: str, default: str = "") -> str:
 
 def normalize_webapp_url(raw_url: str) -> str:
     url = (raw_url or "").strip().strip('"').strip("'").strip()
-    # Защита от дублирования вида https://site.com(https://site.com) или [text](https://site.com)
     md_match = re.search(r"\((https?://[^)\s]+)\)", url)
     if md_match and (url.startswith("[") or url.startswith("http")):
         url = md_match.group(1).strip()
@@ -75,11 +77,65 @@ WEBHOOK_PATH = "/webhook"
 
 START_BALANCE = 100.0
 REF_BONUS = 25.0
+DAILY_COOLDOWN_SEC = 86400
+HOUSE_EDGE = 0.96
 
 PROMOCODES = {
     "START50": 50.0,
     "DARK100": 100.0,
     "VIP250": 250.0,
+}
+
+MINES_ALLOWED = (2, 3, 5, 10, 15, 20)
+
+WHEEL_SECTORS = [
+    {"index": 0, "mult": 0.0, "label": "x0", "color": "#334155", "weight": 26},
+    {"index": 1, "mult": 1.2, "label": "x1.2", "color": "#059669", "weight": 22},
+    {"index": 2, "mult": 0.5, "label": "x0.5", "color": "#475569", "weight": 18},
+    {"index": 3, "mult": 1.8, "label": "x1.8", "color": "#2563eb", "weight": 13},
+    {"index": 4, "mult": 0.0, "label": "x0", "color": "#1e293b", "weight": 10},
+    {"index": 5, "mult": 2.5, "label": "x2.5", "color": "#7c3aed", "weight": 6},
+    {"index": 6, "mult": 1.5, "label": "x1.5", "color": "#0d9488", "weight": 3},
+    {"index": 7, "mult": 5.0, "label": "x5", "color": "#d97706", "weight": 2},
+]
+
+CASE_TIERS = {
+    "start": {
+        "id": "start",
+        "name": "Starter Case",
+        "price": 20.0,
+        "items": [
+            {"label": "x0.4", "mult": 0.4, "rarity": "common", "weight": 34},
+            {"label": "x0.8", "mult": 0.8, "rarity": "common", "weight": 28},
+            {"label": "x1.5", "mult": 1.5, "rarity": "rare", "weight": 21},
+            {"label": "x2.5", "mult": 2.5, "rarity": "epic", "weight": 12},
+            {"label": "x5.0", "mult": 5.0, "rarity": "legendary", "weight": 5},
+        ],
+    },
+    "pro": {
+        "id": "pro",
+        "name": "Cyber Case",
+        "price": 50.0,
+        "items": [
+            {"label": "x0.3", "mult": 0.3, "rarity": "common", "weight": 32},
+            {"label": "x0.9", "mult": 0.9, "rarity": "common", "weight": 27},
+            {"label": "x1.6", "mult": 1.6, "rarity": "rare", "weight": 22},
+            {"label": "x3.0", "mult": 3.0, "rarity": "epic", "weight": 13},
+            {"label": "x7.0", "mult": 7.0, "rarity": "legendary", "weight": 6},
+        ],
+    },
+    "vip": {
+        "id": "vip",
+        "name": "Royal Case",
+        "price": 150.0,
+        "items": [
+            {"label": "x0.2", "mult": 0.2, "rarity": "common", "weight": 30},
+            {"label": "x0.8", "mult": 0.8, "rarity": "common", "weight": 26},
+            {"label": "x1.8", "mult": 1.8, "rarity": "rare", "weight": 23},
+            {"label": "x3.5", "mult": 3.5, "rarity": "epic", "weight": 14},
+            {"label": "x10.0", "mult": 10.0, "rarity": "legendary", "weight": 7},
+        ],
+    },
 }
 
 # ================= БАЗА ДАННЫХ =================
@@ -106,6 +162,11 @@ CREATE TABLE IF NOT EXISTS users (
     referrer_id INTEGER,
     balance REAL DEFAULT 100.0,
     games_played INTEGER DEFAULT 0,
+    total_wagered REAL DEFAULT 0.0,
+    total_won REAL DEFAULT 0.0,
+    best_win REAL DEFAULT 0.0,
+    last_daily_at INTEGER DEFAULT 0,
+    daily_streak INTEGER DEFAULT 0,
     created_at INTEGER
 );
 
@@ -125,7 +186,35 @@ CREATE TABLE IF NOT EXISTS mines_games (
     opened_json TEXT,
     active INTEGER DEFAULT 1
 );
+
+CREATE TABLE IF NOT EXISTS history (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id INTEGER,
+    game TEXT,
+    bet REAL,
+    mult REAL,
+    win REAL,
+    delta REAL,
+    details TEXT,
+    created_at INTEGER
+);
+
+CREATE INDEX IF NOT EXISTS idx_history_user_id ON history(user_id, id DESC);
+CREATE INDEX IF NOT EXISTS idx_history_created ON history(id DESC);
 """)
+
+    existing_cols = {row["name"] for row in cur.execute("PRAGMA table_info(users)").fetchall()}
+    migrations = [
+        ("total_wagered", "REAL DEFAULT 0.0"),
+        ("total_won", "REAL DEFAULT 0.0"),
+        ("best_win", "REAL DEFAULT 0.0"),
+        ("last_daily_at", "INTEGER DEFAULT 0"),
+        ("daily_streak", "INTEGER DEFAULT 0"),
+    ]
+    for col_name, col_def in migrations:
+        if col_name not in existing_cols:
+            cur.execute(f"ALTER TABLE users ADD COLUMN {col_name} {col_def}")
+
     conn.commit()
     logger.info("SQLite база инициализирована: %s", DB_PATH)
 
@@ -145,23 +234,139 @@ def get_or_create_user(user_id: int, username: str = "", first_name: str = "Иг
         return dict(cur.fetchone())
 
     valid_ref = referrer_id if (referrer_id and referrer_id != user_id) else None
+    now = int(time.time())
     cur.execute(
         """
-        INSERT INTO users (user_id, username, first_name, referrer_id, balance, games_played, created_at)
-        VALUES (?, ?, ?, ?, ?, 0, ?)
+        INSERT INTO users (
+            user_id, username, first_name, referrer_id, balance,
+            games_played, total_wagered, total_won, best_win,
+            last_daily_at, daily_streak, created_at
+        )
+        VALUES (?, ?, ?, ?, ?, 0, 0.0, 0.0, 0.0, 0, 0, ?)
         """,
-        (user_id, username, first_name, valid_ref, START_BALANCE, int(time.time())),
+        (user_id, username, first_name, valid_ref, START_BALANCE, now),
     )
     if valid_ref:
         cur.execute("UPDATE users SET balance = balance + ? WHERE user_id = ?", (REF_BONUS, valid_ref))
+        cur.execute(
+            "INSERT INTO history (user_id, game, bet, mult, win, delta, details, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+            (valid_ref, "referral", 0.0, 1.0, REF_BONUS, REF_BONUS, f"Бонус за друга #{user_id}", now),
+        )
     conn.commit()
     cur.execute("SELECT * FROM users WHERE user_id = ?", (user_id,))
     return dict(cur.fetchone())
 
 
 def get_ref_count(user_id: int) -> int:
+    init_db()
     cur.execute("SELECT COUNT(*) AS cnt FROM users WHERE referrer_id = ?", (user_id,))
     return int(cur.fetchone()["cnt"])
+
+
+def get_user_balance(user_id: int) -> float:
+    cur.execute("SELECT balance FROM users WHERE user_id = ?", (user_id,))
+    return round(float(cur.fetchone()["balance"]), 2)
+
+
+def record_game_round(
+    user_id: int,
+    game: str,
+    bet: float,
+    mult: float,
+    win: float,
+    details: str = "",
+    apply_balance_delta: bool = True,
+    increment_games: bool = True,
+) -> float:
+    """Обновляет баланс/статистику пользователя и записывает раунд в историю."""
+    delta = round(win - bet, 2)
+    now = int(time.time())
+    if apply_balance_delta:
+        cur.execute(
+            """
+            UPDATE users
+            SET balance = ROUND(balance + ?, 2),
+                games_played = games_played + ?,
+                total_wagered = ROUND(total_wagered + ?, 2),
+                total_won = ROUND(total_won + ?, 2),
+                best_win = MAX(best_win, ?)
+            WHERE user_id = ?
+            """,
+            (delta, 1 if increment_games else 0, bet, win, win, user_id),
+        )
+    else:
+        cur.execute(
+            """
+            UPDATE users
+            SET games_played = games_played + ?,
+                total_wagered = ROUND(total_wagered + ?, 2),
+                total_won = ROUND(total_won + ?, 2),
+                best_win = MAX(best_win, ?)
+            WHERE user_id = ?
+            """,
+            (1 if increment_games else 0, bet, win, win, user_id),
+        )
+    cur.execute(
+        """
+        INSERT INTO history (user_id, game, bet, mult, win, delta, details, created_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+        """,
+        (user_id, game, round(bet, 2), round(mult, 2), round(win, 2), delta, details, now),
+    )
+    conn.commit()
+    return get_user_balance(user_id)
+
+
+def get_active_mines_state(user_id: int) -> dict | None:
+    cur.execute(
+        "SELECT * FROM mines_games WHERE user_id = ? AND active = 1 ORDER BY rowid DESC LIMIT 1",
+        (user_id,),
+    )
+    game = cur.fetchone()
+    if not game:
+        return None
+    opened = json.loads(game["opened_json"])
+    mines_cnt = int(game["mines_count"])
+    bet = float(game["bet"])
+    mult = mines_multiplier(len(opened), mines_cnt)
+    next_mult = mines_multiplier(len(opened) + 1, mines_cnt)
+    return {
+        "game_id": game["game_id"],
+        "bet": round(bet, 2),
+        "mines": mines_cnt,
+        "opened": opened,
+        "multiplier": mult,
+        "payout": round(bet * mult, 2),
+        "next_multiplier": next_mult,
+        "next_payout": round(bet * next_mult, 2),
+    }
+
+
+def get_live_feed(limit: int = 12) -> list[dict]:
+    rows = cur.execute(
+        """
+        SELECT h.game, h.bet, h.mult, h.win, h.created_at, u.first_name, u.username
+        FROM history h
+        JOIN users u ON u.user_id = h.user_id
+        WHERE h.game IN ('mines', 'wheel', 'case', 'dice', 'rocket') AND h.win > 0
+        ORDER BY h.id DESC
+        LIMIT ?
+        """,
+        (limit,),
+    ).fetchall()
+    result = []
+    for r in rows:
+        raw_name = r["username"] or r["first_name"] or "Игрок"
+        masked = (raw_name[:2] + "***") if len(raw_name) > 2 else (raw_name + "***")
+        result.append({
+            "player": masked,
+            "game": r["game"],
+            "bet": round(float(r["bet"]), 2),
+            "mult": round(float(r["mult"]), 2),
+            "win": round(float(r["win"]), 2),
+            "created_at": int(r["created_at"]),
+        })
+    return result
 
 
 # ================= ПРОВЕРКА TELEGRAM INITDATA =================
@@ -186,7 +391,10 @@ def verify_telegram_init_data(init_data: str) -> dict | None:
     user_raw = parsed.get("user")
     if not user_raw:
         return None
-    return json.loads(user_raw)
+    try:
+        return json.loads(user_raw)
+    except json.JSONDecodeError:
+        return None
 
 
 def auth_user(request: web.Request) -> dict | None:
@@ -201,10 +409,44 @@ def auth_user(request: web.Request) -> dict | None:
     )
 
 
+async def parse_json_body(request: web.Request) -> dict | None:
+    try:
+        data = await request.json()
+        return data if isinstance(data, dict) else {}
+    except Exception:
+        return None
+
+
+def parse_bet(body: dict, balance: float, min_bet: float = 1.0) -> tuple[float | None, str | None]:
+    try:
+        bet = round(float(body.get("bet", 0)), 2)
+    except (TypeError, ValueError):
+        return None, "Некорректная сумма ставки"
+    if not math.isfinite(bet) or bet < min_bet:
+        return None, f"Минимальная ставка: {min_bet:.2f}"
+    if bet > balance:
+        return None, "Недостаточно средств на балансе"
+    return bet, None
+
+
 # ================= TELEGRAM БОТ =================
 dp = Dispatcher()
 bot: Bot | None = None
 BOT_USERNAME: str | None = None
+
+
+def build_main_keyboard(bot_username: str | None, user_id: int) -> InlineKeyboardMarkup:
+    rows = [
+        [InlineKeyboardButton(text="🎮 Открыть ManyUP", web_app=WebAppInfo(url=WEBAPP_URL))]
+    ]
+    if bot_username:
+        ref_url = f"https://t.me/{bot_username}?start={user_id}"
+        share_url = (
+            "https://t.me/share/url?"
+            + urllib.parse.urlencode({"url": ref_url, "text": "Залетай в ManyUP — аркада, кейсы и бонус 100.00!"})
+        )
+        rows.append([InlineKeyboardButton(text="👥 Пригласить друга (+25)", url=share_url)])
+    return InlineKeyboardMarkup(inline_keyboard=rows)
 
 
 @dp.message(CommandStart())
@@ -227,22 +469,61 @@ async def cmd_start(message: Message):
             referrer_id=ref_id,
         )
         safe_name = html.escape(str(user["first_name"] or "Игрок"))
+        refs = get_ref_count(user_id)
+        kb = build_main_keyboard(BOT_USERNAME, user_id)
 
-        kb = InlineKeyboardMarkup(
-            inline_keyboard=[
-                [InlineKeyboardButton(text="🎮 Открыть Mini App", web_app=WebAppInfo(url=WEBAPP_URL))]
-            ]
-        )
         await message.answer(
-            f"Привет, <b>{safe_name}</b>!\n"
-            f"Баланс: <b>{user['balance']:.2f}</b>\n\n"
-            f"Нажмите кнопку ниже, чтобы запустить игры и промокоды.",
+            f"👋 Привет, <b>{safe_name}</b>! Добро пожаловать в <b>ManyUP</b>\n\n"
+            f"💰 Баланс: <b>{user['balance']:.2f}</b>\n"
+            f"🎮 Сыграно игр: <b>{user['games_played']}</b>\n"
+            f"👥 Рефералов: <b>{refs}</b>\n\n"
+            f"🔥 Внутри: <b>Мины, Колесо, Кейсы, Dice, Ракета</b>, ежедневный бонус и промокоды.\n"
+            f"🎁 Промокод для старта: <code>START50</code>",
             reply_markup=kb,
             parse_mode="HTML",
         )
         logger.info("Ответ на /start отправлен: user_id=%s webapp_url=%s", user_id, WEBAPP_URL)
     except Exception:
         logger.exception("Ошибка при обработке /start для user_id=%s", user_id)
+
+
+@dp.message(Command("balance"))
+async def cmd_balance(message: Message):
+    if not message.from_user:
+        return
+    user = get_or_create_user(
+        user_id=message.from_user.id,
+        username=message.from_user.username or "",
+        first_name=message.from_user.first_name or "Игрок",
+    )
+    refs = get_ref_count(user["user_id"])
+    kb = build_main_keyboard(BOT_USERNAME, user["user_id"])
+    await message.answer(
+        f"💳 <b>Ваш профиль</b>\n\n"
+        f"💰 Баланс: <b>{user['balance']:.2f}</b>\n"
+        f"🎮 Игр сыграно: <b>{user['games_played']}</b>\n"
+        f"🏆 Лучший выигрыш: <b>{float(user.get('best_win') or 0):.2f}</b>\n"
+        f"👥 Рефералов: <b>{refs}</b>",
+        reply_markup=kb,
+        parse_mode="HTML",
+    )
+
+
+@dp.message(Command("bonus"))
+async def cmd_bonus(message: Message):
+    if not message.from_user:
+        return
+    kb = build_main_keyboard(BOT_USERNAME, message.from_user.id)
+    await message.answer(
+        "🎁 <b>Бонусы и промокоды</b>\n\n"
+        "Активируйте во вкладке <b>Бонусы</b> внутри Mini App:\n"
+        "• <code>START50</code> — +50.00\n"
+        "• <code>DARK100</code> — +100.00\n"
+        "• <code>VIP250</code> — +250.00\n\n"
+        "📅 Плюс ежедневный бонус каждые 24 часа и <b>+25.00</b> за каждого друга!",
+        reply_markup=kb,
+        parse_mode="HTML",
+    )
 
 
 # ================= API ДЛЯ MINI APP =================
@@ -266,6 +547,7 @@ async def api_me(request: web.Request):
     user = auth_user(request)
     if not user:
         return web.json_response({"ok": False, "error": "Откройте приложение внутри Telegram"}, status=401)
+
     username = BOT_USERNAME
     if not username:
         active_bot = request.app.get("bot") or bot
@@ -273,17 +555,78 @@ async def api_me(request: web.Request):
             return web.json_response({"ok": False, "error": "Бот не инициализирован"}, status=503)
         bot_info = await active_bot.get_me()
         username = bot_info.username
+
+    now = int(time.time())
+    last_daily = int(user.get("last_daily_at") or 0)
+    elapsed = now - last_daily
+    next_daily_in = max(0, DAILY_COOLDOWN_SEC - elapsed) if last_daily else 0
+    streak = int(user.get("daily_streak") or 0)
+    if last_daily and elapsed > DAILY_COOLDOWN_SEC * 2:
+        streak = 0
+    next_bonus = min(50.0, 15.0 + streak * 5.0)
+
     return web.json_response({
         "ok": True,
         "user": {
             "user_id": user["user_id"],
             "username": user["username"],
             "first_name": user["first_name"],
-            "balance": round(user["balance"], 2),
-            "games_played": user["games_played"],
+            "balance": round(float(user["balance"]), 2),
+            "games_played": int(user["games_played"]),
+            "total_wagered": round(float(user.get("total_wagered") or 0), 2),
+            "total_won": round(float(user.get("total_won") or 0), 2),
+            "best_win": round(float(user.get("best_win") or 0), 2),
             "referrals": get_ref_count(user["user_id"]),
             "ref_link": f"https://t.me/{username}?start={user['user_id']}",
+            "daily_ready": next_daily_in == 0,
+            "daily_in": next_daily_in,
+            "daily_streak": streak,
+            "daily_reward": next_bonus,
         },
+        "active_mines": get_active_mines_state(user["user_id"]),
+        "wheel_sectors": [{"index": s["index"], "mult": s["mult"], "label": s["label"], "color": s["color"]} for s in WHEEL_SECTORS],
+        "cases": {
+            k: {"id": v["id"], "name": v["name"], "price": v["price"], "items": [{"label": i["label"], "mult": i["mult"], "rarity": i["rarity"]} for i in v["items"]]}
+            for k, v in CASE_TIERS.items()
+        },
+        "live": get_live_feed(12),
+    })
+
+
+async def api_daily(request: web.Request):
+    user = auth_user(request)
+    if not user:
+        return web.json_response({"ok": False, "error": "Ошибка авторизации"}, status=401)
+
+    now = int(time.time())
+    last_daily = int(user.get("last_daily_at") or 0)
+    elapsed = now - last_daily
+    if last_daily and elapsed < DAILY_COOLDOWN_SEC:
+        rem = DAILY_COOLDOWN_SEC - elapsed
+        return web.json_response({"ok": False, "error": "Бонус уже получен, приходите позже", "daily_in": rem}, status=400)
+
+    streak = int(user.get("daily_streak") or 0)
+    if last_daily and elapsed > DAILY_COOLDOWN_SEC * 2:
+        streak = 0
+    reward = min(50.0, 15.0 + streak * 5.0)
+    new_streak = streak + 1
+
+    cur.execute(
+        "UPDATE users SET balance = ROUND(balance + ?, 2), last_daily_at = ?, daily_streak = ? WHERE user_id = ?",
+        (reward, now, new_streak, user["user_id"]),
+    )
+    cur.execute(
+        "INSERT INTO history (user_id, game, bet, mult, win, delta, details, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+        (user["user_id"], "daily", 0.0, 1.0, reward, reward, f"Ежедневный бонус (день {new_streak})", now),
+    )
+    conn.commit()
+
+    return web.json_response({
+        "ok": True,
+        "reward": reward,
+        "streak": new_streak,
+        "daily_in": DAILY_COOLDOWN_SEC,
+        "balance": get_user_balance(user["user_id"]),
     })
 
 
@@ -292,7 +635,10 @@ async def api_promo(request: web.Request):
     if not user:
         return web.json_response({"ok": False, "error": "Ошибка авторизации"}, status=401)
 
-    body = await request.json()
+    body = await parse_json_body(request)
+    if body is None:
+        return web.json_response({"ok": False, "error": "Неверный формат запроса"}, status=400)
+
     code = str(body.get("code", "")).strip().upper()
     if code not in PROMOCODES:
         return web.json_response({"ok": False, "error": "Промокод не найден"}, status=400)
@@ -302,23 +648,86 @@ async def api_promo(request: web.Request):
         return web.json_response({"ok": False, "error": "Этот промокод уже активирован"}, status=400)
 
     bonus = PROMOCODES[code]
-    cur.execute("INSERT INTO used_promos (user_id, code, used_at) VALUES (?, ?, ?)", (user["user_id"], code, int(time.time())))
-    cur.execute("UPDATE users SET balance = balance + ? WHERE user_id = ?", (bonus, user["user_id"]))
+    now = int(time.time())
+    cur.execute("INSERT INTO used_promos (user_id, code, used_at) VALUES (?, ?, ?)", (user["user_id"], code, now))
+    cur.execute("UPDATE users SET balance = ROUND(balance + ?, 2) WHERE user_id = ?", (bonus, user["user_id"]))
+    cur.execute(
+        "INSERT INTO history (user_id, game, bet, mult, win, delta, details, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+        (user["user_id"], "promo", 0.0, 1.0, bonus, bonus, f"Промокод {code}", now),
+    )
     conn.commit()
 
-    cur.execute("SELECT balance FROM users WHERE user_id = ?", (user["user_id"],))
-    new_bal = cur.fetchone()["balance"]
-    return web.json_response({"ok": True, "bonus": bonus, "balance": round(new_bal, 2)})
+    return web.json_response({"ok": True, "bonus": bonus, "balance": get_user_balance(user["user_id"])})
+
+
+async def api_history(request: web.Request):
+    user = auth_user(request)
+    if not user:
+        return web.json_response({"ok": False, "error": "Ошибка авторизации"}, status=401)
+
+    rows = cur.execute(
+        """
+        SELECT game, bet, mult, win, delta, details, created_at
+        FROM history
+        WHERE user_id = ?
+        ORDER BY id DESC
+        LIMIT 25
+        """,
+        (user["user_id"],),
+    ).fetchall()
+    return web.json_response({
+        "ok": True,
+        "items": [dict(r) for r in rows],
+        "live": get_live_feed(12),
+    })
+
+
+async def api_leaderboard(request: web.Request):
+    user = auth_user(request)
+    if not user:
+        return web.json_response({"ok": False, "error": "Ошибка авторизации"}, status=401)
+
+    rows = cur.execute(
+        """
+        SELECT user_id, username, first_name, balance, games_played, best_win
+        FROM users
+        ORDER BY balance DESC, best_win DESC
+        LIMIT 15
+        """
+    ).fetchall()
+    top = []
+    for idx, r in enumerate(rows, start=1):
+        name = f"@{r['username']}" if r["username"] else (r["first_name"] or f"ID {r['user_id']}")
+        top.append({
+            "rank": idx,
+            "is_me": int(r["user_id"]) == int(user["user_id"]),
+            "name": name,
+            "balance": round(float(r["balance"]), 2),
+            "games_played": int(r["games_played"]),
+            "best_win": round(float(r["best_win"] or 0), 2),
+        })
+
+    rank_row = cur.execute(
+        "SELECT COUNT(*) + 1 AS rk FROM users WHERE balance > ?",
+        (user["balance"],),
+    ).fetchone()
+    return web.json_response({
+        "ok": True,
+        "my_rank": int(rank_row["rk"]),
+        "top": top,
+    })
 
 
 # --- MINES ---
 def mines_multiplier(opened: int, bombs: int) -> float:
     if opened <= 0:
         return 1.0
+    if opened > 25 - bombs:
+        opened = 25 - bombs
     mult = 1.0
     for step in range(opened):
         mult *= (25 - step) / (25 - bombs - step)
-    return round(mult * 0.96, 2)
+    return round(mult * HOUSE_EDGE, 2)
 
 
 async def api_mines_start(request: web.Request):
@@ -326,29 +735,46 @@ async def api_mines_start(request: web.Request):
     if not user:
         return web.json_response({"ok": False, "error": "Ошибка авторизации"}, status=401)
 
-    body = await request.json()
-    bet = round(float(body.get("bet", 0)), 2)
-    bombs_count = int(body.get("mines", 3))
+    body = await parse_json_body(request)
+    if body is None:
+        return web.json_response({"ok": False, "error": "Неверный формат запроса"}, status=400)
 
-    if bombs_count not in (3, 5, 10):
-        return web.json_response({"ok": False, "error": "Допустимо 3, 5 или 10 мин"}, status=400)
-    if bet < 1 or bet > user["balance"]:
-        return web.json_response({"ok": False, "error": "Неверная ставка или не хватает средств"}, status=400)
+    bet, err = parse_bet(body, float(user["balance"]))
+    if err:
+        return web.json_response({"ok": False, "error": err}, status=400)
 
-    # Закрываем прошлые незавершённые сессии пользователя
+    try:
+        bombs_count = int(body.get("mines", 3))
+    except (TypeError, ValueError):
+        bombs_count = 3
+    if bombs_count not in MINES_ALLOWED:
+        return web.json_response({"ok": False, "error": f"Допустимо мин: {', '.join(map(str, MINES_ALLOWED))}"}, status=400)
+
+    # Закрываем прошлую активную игру, если осталась незавершённой без ходов или брошена
     cur.execute("UPDATE mines_games SET active = 0 WHERE user_id = ? AND active = 1", (user["user_id"],))
 
     bombs = sorted(random.sample(range(25), bombs_count))
     game_id = uuid.uuid4().hex
-    cur.execute("UPDATE users SET balance = balance - ?, games_played = games_played + 1 WHERE user_id = ?", (bet, user["user_id"]))
+    cur.execute(
+        "UPDATE users SET balance = ROUND(balance - ?, 2), games_played = games_played + 1, total_wagered = ROUND(total_wagered + ?, 2) WHERE user_id = ?",
+        (bet, bet, user["user_id"]),
+    )
     cur.execute(
         "INSERT INTO mines_games (game_id, user_id, bet, mines_count, bombs_json, opened_json, active) VALUES (?, ?, ?, ?, ?, '[]', 1)",
         (game_id, user["user_id"], bet, bombs_count, json.dumps(bombs)),
     )
     conn.commit()
 
-    cur.execute("SELECT balance FROM users WHERE user_id = ?", (user["user_id"],))
-    return web.json_response({"ok": True, "game_id": game_id, "balance": round(cur.fetchone()["balance"], 2)})
+    next_mult = mines_multiplier(1, bombs_count)
+    return web.json_response({
+        "ok": True,
+        "game_id": game_id,
+        "mines": bombs_count,
+        "bet": bet,
+        "next_multiplier": next_mult,
+        "next_payout": round(bet * next_mult, 2),
+        "balance": get_user_balance(user["user_id"]),
+    })
 
 
 async def api_mines_step(request: web.Request):
@@ -356,9 +782,15 @@ async def api_mines_step(request: web.Request):
     if not user:
         return web.json_response({"ok": False, "error": "Ошибка авторизации"}, status=401)
 
-    body = await request.json()
+    body = await parse_json_body(request)
+    if body is None:
+        return web.json_response({"ok": False, "error": "Неверный формат запроса"}, status=400)
+
     game_id = str(body.get("game_id", ""))
-    cell = int(body.get("cell", -1))
+    try:
+        cell = int(body.get("cell", -1))
+    except (TypeError, ValueError):
+        cell = -1
 
     cur.execute("SELECT * FROM mines_games WHERE game_id = ? AND user_id = ? AND active = 1", (game_id, user["user_id"]))
     game = cur.fetchone()
@@ -370,29 +802,69 @@ async def api_mines_step(request: web.Request):
     if cell in opened:
         return web.json_response({"ok": False, "error": "Клетка уже открыта"}, status=400)
 
+    bet = float(game["bet"])
+    mines_cnt = int(game["mines_count"])
+
     if cell in bombs:
         cur.execute("UPDATE mines_games SET active = 0 WHERE game_id = ?", (game_id,))
-        conn.commit()
-        cur.execute("SELECT balance FROM users WHERE user_id = ?", (user["user_id"],))
+        new_bal = record_game_round(
+            user_id=user["user_id"],
+            game="mines",
+            bet=bet,
+            mult=0.0,
+            win=0.0,
+            details=f"{mines_cnt} мин • взрыв на {len(opened) + 1} ходе",
+            apply_balance_delta=False,
+            increment_games=False,
+        )
         return web.json_response({
             "ok": True,
             "status": "boom",
             "bombs": bombs,
-            "balance": round(cur.fetchone()["balance"], 2),
+            "opened": opened,
+            "balance": new_bal,
         })
 
     opened.append(cell)
-    mult = mines_multiplier(len(opened), game["mines_count"])
-    payout = round(game["bet"] * mult, 2)
+    mult = mines_multiplier(len(opened), mines_cnt)
+    payout = round(bet * mult, 2)
+
+    # Авто-кэшаут, если открыты все безопасные клетки
+    if len(opened) >= 25 - mines_cnt:
+        cur.execute("UPDATE mines_games SET opened_json = ?, active = 0 WHERE game_id = ?", (json.dumps(opened), game_id))
+        cur.execute("UPDATE users SET balance = ROUND(balance + ?, 2) WHERE user_id = ?", (payout, user["user_id"]))
+        new_bal = record_game_round(
+            user_id=user["user_id"],
+            game="mines",
+            bet=bet,
+            mult=mult,
+            win=payout,
+            details=f"{mines_cnt} мин • фулл-клир x{mult:.2f}",
+            apply_balance_delta=False,
+            increment_games=False,
+        )
+        return web.json_response({
+            "ok": True,
+            "status": "auto_cashout",
+            "opened": opened,
+            "bombs": bombs,
+            "multiplier": mult,
+            "win": payout,
+            "balance": new_bal,
+        })
+
     cur.execute("UPDATE mines_games SET opened_json = ? WHERE game_id = ?", (json.dumps(opened), game_id))
     conn.commit()
 
+    next_mult = mines_multiplier(len(opened) + 1, mines_cnt)
     return web.json_response({
         "ok": True,
         "status": "safe",
         "opened": opened,
         "multiplier": mult,
         "payout": payout,
+        "next_multiplier": next_mult,
+        "next_payout": round(bet * next_mult, 2),
     })
 
 
@@ -401,7 +873,10 @@ async def api_mines_cashout(request: web.Request):
     if not user:
         return web.json_response({"ok": False, "error": "Ошибка авторизации"}, status=401)
 
-    body = await request.json()
+    body = await parse_json_body(request)
+    if body is None:
+        return web.json_response({"ok": False, "error": "Неверный формат запроса"}, status=400)
+
     game_id = str(body.get("game_id", ""))
     cur.execute("SELECT * FROM mines_games WHERE game_id = ? AND user_id = ? AND active = 1", (game_id, user["user_id"]))
     game = cur.fetchone()
@@ -413,92 +888,103 @@ async def api_mines_cashout(request: web.Request):
         return web.json_response({"ok": False, "error": "Откройте хотя бы одну клетку"}, status=400)
 
     bombs = json.loads(game["bombs_json"])
-    mult = mines_multiplier(len(opened), game["mines_count"])
-    win = round(game["bet"] * mult, 2)
+    bet = float(game["bet"])
+    mines_cnt = int(game["mines_count"])
+    mult = mines_multiplier(len(opened), mines_cnt)
+    win = round(bet * mult, 2)
 
     cur.execute("UPDATE mines_games SET active = 0 WHERE game_id = ?", (game_id,))
-    cur.execute("UPDATE users SET balance = balance + ? WHERE user_id = ?", (win, user["user_id"]))
-    conn.commit()
+    cur.execute("UPDATE users SET balance = ROUND(balance + ?, 2) WHERE user_id = ?", (win, user["user_id"]))
+    new_bal = record_game_round(
+        user_id=user["user_id"],
+        game="mines",
+        bet=bet,
+        mult=mult,
+        win=win,
+        details=f"{mines_cnt} мин • {len(opened)} кл. (x{mult:.2f})",
+        apply_balance_delta=False,
+        increment_games=False,
+    )
 
-    cur.execute("SELECT balance FROM users WHERE user_id = ?", (user["user_id"],))
     return web.json_response({
         "ok": True,
         "win": win,
+        "multiplier": mult,
         "bombs": bombs,
-        "balance": round(cur.fetchone()["balance"], 2),
+        "balance": new_bal,
     })
 
 
 # --- WHEEL ---
-WHEEL_SECTORS = [
-    {"index": 0, "mult": 0.0, "weight": 28},
-    {"index": 1, "mult": 1.2, "weight": 26},
-    {"index": 2, "mult": 1.5, "weight": 20},
-    {"index": 3, "mult": 2.0, "weight": 14},
-    {"index": 4, "mult": 3.0, "weight": 8},
-    {"index": 5, "mult": 5.0, "weight": 4},
-]
-
-
 async def api_wheel(request: web.Request):
     user = auth_user(request)
     if not user:
         return web.json_response({"ok": False, "error": "Ошибка авторизации"}, status=401)
 
-    body = await request.json()
-    bet = round(float(body.get("bet", 0)), 2)
-    if bet < 1 or bet > user["balance"]:
-        return web.json_response({"ok": False, "error": "Неверная ставка или не хватает средств"}, status=400)
+    body = await parse_json_body(request)
+    if body is None:
+        return web.json_response({"ok": False, "error": "Неверный формат запроса"}, status=400)
+
+    bet, err = parse_bet(body, float(user["balance"]))
+    if err:
+        return web.json_response({"ok": False, "error": err}, status=400)
 
     pick = random.choices(WHEEL_SECTORS, weights=[s["weight"] for s in WHEEL_SECTORS], k=1)[0]
     win = round(bet * pick["mult"], 2)
-    delta = round(win - bet, 2)
-
-    cur.execute("UPDATE users SET balance = balance + ?, games_played = games_played + 1 WHERE user_id = ?", (delta, user["user_id"]))
-    conn.commit()
-    cur.execute("SELECT balance FROM users WHERE user_id = ?", (user["user_id"],))
+    new_bal = record_game_round(
+        user_id=user["user_id"],
+        game="wheel",
+        bet=bet,
+        mult=pick["mult"],
+        win=win,
+        details=f"Сектор {pick['label']}",
+    )
 
     return web.json_response({
         "ok": True,
         "sector": pick["index"],
         "mult": pick["mult"],
+        "label": pick["label"],
         "win": win,
-        "balance": round(cur.fetchone()["balance"], 2),
+        "balance": new_bal,
     })
 
 
 # --- CASE ---
-CASE_ITEMS = [
-    {"label": "x0.4", "mult": 0.4, "rarity": "common", "weight": 35},
-    {"label": "x0.8", "mult": 0.8, "rarity": "common", "weight": 28},
-    {"label": "x1.5", "mult": 1.5, "rarity": "rare", "weight": 20},
-    {"label": "x2.5", "mult": 2.5, "rarity": "epic", "weight": 12},
-    {"label": "x5.0", "mult": 5.0, "rarity": "legendary", "weight": 5},
-]
-
-
 async def api_case(request: web.Request):
     user = auth_user(request)
     if not user:
         return web.json_response({"ok": False, "error": "Ошибка авторизации"}, status=401)
 
-    price = 20.0
-    if user["balance"] < price:
-        return web.json_response({"ok": False, "error": "Недостаточно средств (нужно 20.00)"}, status=400)
+    body = await parse_json_body(request)
+    tier_id = str((body or {}).get("tier", "start")).lower()
+    tier = CASE_TIERS.get(tier_id)
+    if not tier:
+        return web.json_response({"ok": False, "error": "Неизвестный тип кейса"}, status=400)
 
-    drop = random.choices(CASE_ITEMS, weights=[i["weight"] for i in CASE_ITEMS], k=1)[0]
+    price = float(tier["price"])
+    if float(user["balance"]) < price:
+        return web.json_response({"ok": False, "error": f"Недостаточно средств (нужно {price:.2f})"}, status=400)
+
+    items = tier["items"]
+    drop = random.choices(items, weights=[i["weight"] for i in items], k=1)[0]
     win = round(price * drop["mult"], 2)
-    delta = round(win - price, 2)
-
-    cur.execute("UPDATE users SET balance = balance + ?, games_played = games_played + 1 WHERE user_id = ?", (delta, user["user_id"]))
-    conn.commit()
-    cur.execute("SELECT balance FROM users WHERE user_id = ?", (user["user_id"],))
+    new_bal = record_game_round(
+        user_id=user["user_id"],
+        game="case",
+        bet=price,
+        mult=drop["mult"],
+        win=win,
+        details=f"{tier['name']} • {drop['label']}",
+    )
 
     return web.json_response({
         "ok": True,
-        "drop": drop,
+        "tier": tier_id,
+        "price": price,
+        "drop": {"label": drop["label"], "mult": drop["mult"], "rarity": drop["rarity"]},
         "win": win,
-        "balance": round(cur.fetchone()["balance"], 2),
+        "balance": new_bal,
     })
 
 
@@ -508,28 +994,110 @@ async def api_dice(request: web.Request):
     if not user:
         return web.json_response({"ok": False, "error": "Ошибка авторизации"}, status=401)
 
-    body = await request.json()
-    bet = round(float(body.get("bet", 0)), 2)
-    mode = str(body.get("mode", ""))
+    body = await parse_json_body(request)
+    if body is None:
+        return web.json_response({"ok": False, "error": "Неверный формат запроса"}, status=400)
 
-    if mode not in ("low", "high") or bet < 1 or bet > user["balance"]:
-        return web.json_response({"ok": False, "error": "Неверные параметры ставки"}, status=400)
+    bet, err = parse_bet(body, float(user["balance"]))
+    if err:
+        return web.json_response({"ok": False, "error": err}, status=400)
 
-    roll = random.randint(1, 100)
-    won = (mode == "low" and roll < 50) or (mode == "high" and roll > 50)
-    win = round(bet * 1.9, 2) if won else 0.0
-    delta = round(win - bet, 2)
+    mode = str(body.get("mode", "under")).lower()
+    if mode == "low":
+        mode = "under"
+    elif mode == "high":
+        mode = "over"
 
-    cur.execute("UPDATE users SET balance = balance + ?, games_played = games_played + 1 WHERE user_id = ?", (delta, user["user_id"]))
-    conn.commit()
-    cur.execute("SELECT balance FROM users WHERE user_id = ?", (user["user_id"],))
+    try:
+        chance = int(body.get("chance", 50))
+    except (TypeError, ValueError):
+        chance = 50
+
+    if mode not in ("under", "over") or chance < 5 or chance > 95:
+        return web.json_response({"ok": False, "error": "Шанс должен быть от 5% до 95%"}, status=400)
+
+    roll = round(random.uniform(0.01, 100.00), 2)
+    if mode == "under":
+        target = float(chance)
+        won = roll <= target
+        cond_text = f"< {target:.0f}"
+    else:
+        target = float(100 - chance)
+        won = roll > target
+        cond_text = f"> {target:.0f}"
+
+    mult = round((96.0 / chance), 2)
+    win = round(bet * mult, 2) if won else 0.0
+    new_bal = record_game_round(
+        user_id=user["user_id"],
+        game="dice",
+        bet=bet,
+        mult=mult if won else 0.0,
+        win=win,
+        details=f"{cond_text} ({chance}%) • вып. {roll:.2f}",
+    )
 
     return web.json_response({
         "ok": True,
         "roll": roll,
+        "target": target,
+        "chance": chance,
+        "mode": mode,
+        "mult": mult,
         "won": won,
         "win": win,
-        "balance": round(cur.fetchone()["balance"], 2),
+        "balance": new_bal,
+    })
+
+
+# --- ROCKET (CRASH TARGET) ---
+async def api_rocket(request: web.Request):
+    user = auth_user(request)
+    if not user:
+        return web.json_response({"ok": False, "error": "Ошибка авторизации"}, status=401)
+
+    body = await parse_json_body(request)
+    if body is None:
+        return web.json_response({"ok": False, "error": "Неверный формат запроса"}, status=400)
+
+    bet, err = parse_bet(body, float(user["balance"]))
+    if err:
+        return web.json_response({"ok": False, "error": err}, status=400)
+
+    try:
+        target = round(float(body.get("target", 2.0)), 2)
+    except (TypeError, ValueError):
+        return web.json_response({"ok": False, "error": "Некорректный множитель"}, status=400)
+
+    if not math.isfinite(target) or target < 1.1 or target > 100.0:
+        return web.json_response({"ok": False, "error": "Цель должна быть от x1.10 до x100.00"}, status=400)
+
+    # Классическое распределение Crash с 4% преимуществом площадки
+    u = random.random()
+    if u < 0.04:
+        crash_point = 1.00
+    else:
+        raw = 0.96 / max(1e-6, 1.0 - u)
+        crash_point = round(min(150.0, max(1.00, raw)), 2)
+
+    won = crash_point >= target
+    win = round(bet * target, 2) if won else 0.0
+    new_bal = record_game_round(
+        user_id=user["user_id"],
+        game="rocket",
+        bet=bet,
+        mult=target if won else 0.0,
+        win=win,
+        details=f"Цель x{target:.2f} • краш x{crash_point:.2f}",
+    )
+
+    return web.json_response({
+        "ok": True,
+        "target": target,
+        "crash_point": crash_point,
+        "won": won,
+        "win": win,
+        "balance": new_bal,
     })
 
 
@@ -545,6 +1113,21 @@ def resolve_bot_mode() -> str:
 
 def build_webhook_secret(token: str) -> str:
     return hashlib.sha256(f"{token}:manyup-webhook".encode()).hexdigest()[:32]
+
+
+async def setup_bot_ui(active_bot: Bot) -> None:
+    try:
+        await active_bot.set_my_commands([
+            BotCommand(command="start", description="Запустить ManyUP"),
+            BotCommand(command="balance", description="Профиль и баланс"),
+            BotCommand(command="bonus", description="Промокоды и бонусы"),
+        ])
+        if WEBAPP_URL.startswith("https://"):
+            await active_bot.set_chat_menu_button(
+                menu_button=MenuButtonWebApp(text="Играть", web_app=WebAppInfo(url=WEBAPP_URL))
+            )
+    except Exception:
+        logger.warning("Не удалось обновить меню/команды бота (не критично)", exc_info=True)
 
 
 async def main():
@@ -582,13 +1165,17 @@ async def main():
     app.router.add_get("/", serve_index)
     app.router.add_get("/health", health)
     app.router.add_get("/api/me", api_me)
+    app.router.add_post("/api/daily", api_daily)
     app.router.add_post("/api/promo", api_promo)
+    app.router.add_get("/api/history", api_history)
+    app.router.add_get("/api/leaderboard", api_leaderboard)
     app.router.add_post("/api/mines/start", api_mines_start)
     app.router.add_post("/api/mines/step", api_mines_step)
     app.router.add_post("/api/mines/cashout", api_mines_cashout)
     app.router.add_post("/api/wheel", api_wheel)
     app.router.add_post("/api/case", api_case)
     app.router.add_post("/api/dice", api_dice)
+    app.router.add_post("/api/rocket", api_rocket)
 
     webhook_secret = build_webhook_secret(BOT_TOKEN)
     if mode == "webhook":
@@ -610,6 +1197,7 @@ async def main():
         me = await bot.get_me()
         BOT_USERNAME = me.username
         logger.info("Бот авторизован в Telegram: @%s (id=%s)", me.username, me.id)
+        await setup_bot_ui(bot)
 
         if mode == "webhook":
             webhook_url = f"{WEBAPP_URL}{WEBHOOK_PATH}"
