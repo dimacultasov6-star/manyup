@@ -694,6 +694,26 @@ async def cmd_bonus(message: Message):
 
 
 # ================= API ДЛЯ MINI APP =================
+@web.middleware
+async def error_middleware(request, handler):
+    try:
+        resp = await handler(request)
+        return resp
+    except web.HTTPException:
+        # Для API возвращаем JSON вместо дефолтного HTML от aiohttp
+        raise
+    except Exception as e:
+        logger.exception("Unhandled error on %s %s", request.method, request.path)
+        try:
+            if conn is not None:
+                # Сбрасываем aborted transaction (важно для PostgreSQL), чтобы следующие запросы не падали.
+                conn.rollback()
+        except Exception:
+            pass
+        # Возвращаем JSON, чтобы фронт не падал на JSON.parse при 500 от aiohttp
+        return web.json_response({"ok": False, "error": f"Server error: {type(e).__name__}: {str(e)[:180]}"}, status=500)
+
+
 async def serve_index(request: web.Request):
     if not INDEX_PATH.exists():
         logger.error("Файл index.html не найден: %s", INDEX_PATH)
@@ -1327,7 +1347,7 @@ async def main():
         logger.critical("Некорректный формат BOT_TOKEN: %s", exc)
         raise
 
-    app = web.Application()
+    app = web.Application(middlewares=[error_middleware])
     app["bot"] = bot
     app["bot_mode"] = mode
     app.router.add_get("/", serve_index)

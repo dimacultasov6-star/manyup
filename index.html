@@ -810,9 +810,16 @@
       };
       if (payload) opts.body = JSON.stringify(payload);
       const res = await fetch(path, opts);
-      const data = await res.json();
-      if (!res.ok || !data.ok) {
-        throw new Error(data.error || "Ошибка запроса");
+      const raw = await res.text();
+      let data = null;
+      try {
+        data = raw ? JSON.parse(raw) : null;
+      } catch {
+        const preview = (raw || "").slice(0, 120).replace(/\s+/g, " ").trim();
+        throw new Error(`Server returned non-JSON (${res.status}): ${preview || "empty response"}`);
+      }
+      if (!res.ok || !data || !data.ok) {
+        throw new Error((data && data.error) || `Ошибка запроса (${res.status})`);
       }
       return data;
     }
