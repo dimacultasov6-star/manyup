@@ -496,10 +496,10 @@ def record_game_round(
                 games_played = games_played + ?,
                 total_wagered = ROUND(total_wagered + ?, 2),
                 total_won = ROUND(total_won + ?, 2),
-                best_win = MAX(best_win, ?)
+                best_win = CASE WHEN best_win >= ? THEN best_win ELSE ? END
             WHERE user_id = ?
             """,
-            (delta, 1 if increment_games else 0, bet, win, win, user_id),
+            (delta, 1 if increment_games else 0, bet, win, win, win, user_id),
         )
     else:
         cur.execute(
@@ -508,10 +508,10 @@ def record_game_round(
             SET games_played = games_played + ?,
                 total_wagered = ROUND(total_wagered + ?, 2),
                 total_won = ROUND(total_won + ?, 2),
-                best_win = MAX(best_win, ?)
+                best_win = CASE WHEN best_win >= ? THEN best_win ELSE ? END
             WHERE user_id = ?
             """,
-            (1 if increment_games else 0, bet, win, win, user_id),
+            (1 if increment_games else 0, bet, win, win, win, user_id),
         )
     cur.execute(
         """
