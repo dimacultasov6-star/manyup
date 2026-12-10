@@ -166,7 +166,11 @@ class _DBCursor:
     def _adapt(self, query: str) -> str:
         if self._mode == "postgres":
             # sqlite использует ? плейсхолдеры
-            return query.replace("?", "%s")
+            q = query.replace("?", "%s")
+            # В Postgres ROUND(double precision, int) не существует.
+            # Преобразуем ROUND(expr, 2) -> ROUND((expr)::numeric, 2)::double precision
+            q = re.sub(r"ROUND\((.+?),\s*2\)", lambda m: f"ROUND(({m.group(1)})::numeric, 2)::double precision", q, flags=re.IGNORECASE)
+            return q
         return query
 
     def _rollback_if_postgres(self):
@@ -521,8 +525,10 @@ def record_game_round(
 
 
 def get_active_mines_state(user_id: int) -> dict | None:
+    # Для PostgreSQL нет rowid, используем game_id (hex uuid) как стабильный порядок вставки.
+    order_col = "rowid" if DB_MODE == "sqlite" else "game_id"
     cur.execute(
-        "SELECT * FROM mines_games WHERE user_id = ? AND active = 1 ORDER BY rowid DESC LIMIT 1",
+        f"SELECT * FROM mines_games WHERE user_id = ? AND active = 1 ORDER BY {order_col} DESC LIMIT 1",
         (user_id,),
     )
     game = cur.fetchone()
