@@ -10,6 +10,7 @@ import random
 import re
 import signal
 import sqlite3
+import ssl
 import sys
 import time
 import urllib.parse
@@ -72,6 +73,7 @@ WEBAPP_URL = normalize_webapp_url(
 )
 PORT = int(clean_env("PORT", "8080") or "8080")
 DB_PATH = Path(clean_env("DB_PATH") or str(BASE_DIR / "arcade.db"))
+DATABASE_URL = clean_env("DATABASE_URL")
 BOT_MODE = clean_env("BOT_MODE", "auto").lower()
 WEBHOOK_PATH = "/webhook"
 
@@ -139,21 +141,121 @@ CASE_TIERS = {
 }
 
 # ================= БАЗА ДАННЫХ =================
-conn: sqlite3.Connection | None = None
-cur: sqlite3.Cursor | None = None
+# Поддержка двух режимов:
+# - PostgreSQL (если задан DATABASE_URL) — постоянное хранение для Render/Neon/Supabase
+# - SQLite (локально, если DATABASE_URL не задан) — удобно для разработки
+conn = None
+cur = None
+DB_MODE = "sqlite"  # "sqlite" | "postgres"
+
+
+def _pg_url(url: str) -> str:
+    # Render/Heroku иногда отдают postgres://, а psycopg ожидает postgresql://
+    if url.startswith("postgres://"):
+        url = "postgresql://" + url[len("postgres://"):]
+    return url
+
+
+class _DBCursor:
+    """Тонкая обёртка, чтобы код мог использовать один интерфейс для SQLite и Postgres."""
+
+    def __init__(self, inner, mode: str):
+        self._inner = inner
+        self._mode = mode
+
+    def _adapt(self, query: str) -> str:
+        if self._mode == "postgres":
+            # sqlite использует ? плейсхолдеры
+            return query.replace("?", "%s")
+        return query
+
+    def execute(self, query: str, params=None):
+        q = self._adapt(query)
+        if params is None:
+            return self._inner.execute(q)
+        return self._inner.execute(q, params)
+
+    def executemany(self, query: str, seq):
+        q = self._adapt(query)
+        return self._inner.executemany(q, seq)
+
+    def executescript(self, script: str):
+        # Только для SQLite
+        return self._inner.executescript(script)
+
+    def fetchone(self):
+        return self._inner.fetchone()
+
+    def fetchall(self):
+        return self._inner.fetchall()
+
+    @property
+    def rowcount(self):
+        return self._inner.rowcount
+
+
+class _DBConn:
+    def __init__(self, inner, mode: str):
+        self._inner = inner
+        self._mode = mode
+
+    def cursor(self):
+        return _DBCursor(self._inner.cursor(), self._mode)
+
+    def commit(self):
+        return self._inner.commit()
+
+    def close(self):
+        return self._inner.close()
 
 
 def init_db() -> None:
-    global conn, cur
+    global conn, cur, DB_MODE
     if conn is not None and cur is not None:
         return
+
+    if DATABASE_URL:
+        try:
+            import psycopg  # type: ignore
+            from psycopg.rows import dict_row  # type: ignore
+        except Exception as e:
+            raise RuntimeError(
+                "DATABASE_URL задан, но пакет 'psycopg' не установлен. "
+                "Добавьте psycopg[binary] в requirements.txt"
+            ) from e
+
+        DB_MODE = "postgres"
+        pg_url = _pg_url(DATABASE_URL)
+        # На hosted Postgres (Neon/Render/Supabase) обычно нужен SSL.
+        connect_kwargs = {"row_factory": dict_row}
+        lower = pg_url.lower()
+        is_local = "localhost" in lower or "127.0.0.1" in lower or "::1" in lower
+        if (not is_local) and ("sslmode=" not in lower):
+            connect_kwargs["sslmode"] = "require"
+        raw_conn = psycopg.connect(pg_url, **connect_kwargs)
+        raw_conn.autocommit = False
+        conn = _DBConn(raw_conn, DB_MODE)
+        cur = conn.cursor()
+        _init_schema_postgres()
+        conn.commit()
+        logger.info("PostgreSQL база инициализирована (DATABASE_URL)")
+        return
+
+    # Fallback: локальный SQLite
+    DB_MODE = "sqlite"
     DB_PATH.parent.mkdir(parents=True, exist_ok=True)
-    conn = sqlite3.connect(DB_PATH, check_same_thread=False, timeout=30.0)
-    conn.row_factory = sqlite3.Row
+    raw_conn = sqlite3.connect(DB_PATH, check_same_thread=False, timeout=30.0)
+    raw_conn.row_factory = sqlite3.Row
+    conn = _DBConn(raw_conn, DB_MODE)
     cur = conn.cursor()
     cur.execute("PRAGMA journal_mode=WAL;")
     cur.execute("PRAGMA busy_timeout=5000;")
+    _init_schema_sqlite()
+    conn.commit()
+    logger.info("SQLite база инициализирована: %s", DB_PATH)
 
+
+def _init_schema_sqlite() -> None:
     cur.executescript("""
 CREATE TABLE IF NOT EXISTS users (
     user_id INTEGER PRIMARY KEY,
@@ -215,8 +317,76 @@ CREATE INDEX IF NOT EXISTS idx_history_created ON history(id DESC);
         if col_name not in existing_cols:
             cur.execute(f"ALTER TABLE users ADD COLUMN {col_name} {col_def}")
 
-    conn.commit()
-    logger.info("SQLite база инициализирована: %s", DB_PATH)
+
+def _init_schema_postgres() -> None:
+    # Совместимая схема для Postgres. Типы DOUBLE PRECISION/BIGINT подходят для наших объёмов.
+    statements = [
+        """
+        CREATE TABLE IF NOT EXISTS users (
+            user_id BIGINT PRIMARY KEY,
+            username TEXT,
+            first_name TEXT,
+            referrer_id BIGINT,
+            balance DOUBLE PRECISION DEFAULT 100.0,
+            games_played INTEGER DEFAULT 0,
+            total_wagered DOUBLE PRECISION DEFAULT 0.0,
+            total_won DOUBLE PRECISION DEFAULT 0.0,
+            best_win DOUBLE PRECISION DEFAULT 0.0,
+            last_daily_at BIGINT DEFAULT 0,
+            daily_streak INTEGER DEFAULT 0,
+            created_at BIGINT
+        )
+        """,
+        """
+        CREATE TABLE IF NOT EXISTS used_promos (
+            user_id BIGINT,
+            code TEXT,
+            used_at BIGINT,
+            PRIMARY KEY (user_id, code)
+        )
+        """,
+        """
+        CREATE TABLE IF NOT EXISTS mines_games (
+            game_id TEXT PRIMARY KEY,
+            user_id BIGINT,
+            bet DOUBLE PRECISION,
+            mines_count INTEGER,
+            bombs_json TEXT,
+            opened_json TEXT,
+            active INTEGER DEFAULT 1
+        )
+        """,
+        """
+        CREATE TABLE IF NOT EXISTS history (
+            id BIGSERIAL PRIMARY KEY,
+            user_id BIGINT,
+            game TEXT,
+            bet DOUBLE PRECISION,
+            mult DOUBLE PRECISION,
+            win DOUBLE PRECISION,
+            delta DOUBLE PRECISION,
+            details TEXT,
+            created_at BIGINT
+        )
+        """,
+        "CREATE INDEX IF NOT EXISTS idx_history_user_id ON history(user_id, id DESC)",
+        "CREATE INDEX IF NOT EXISTS idx_history_created ON history(id DESC)",
+    ]
+    for stmt in statements:
+        cur.execute(stmt)
+
+    # Миграции на случай старой схемы
+    migrations = [
+        ("total_wagered", "DOUBLE PRECISION DEFAULT 0.0"),
+        ("total_won", "DOUBLE PRECISION DEFAULT 0.0"),
+        ("best_win", "DOUBLE PRECISION DEFAULT 0.0"),
+        ("last_daily_at", "BIGINT DEFAULT 0"),
+        ("daily_streak", "INTEGER DEFAULT 0"),
+    ]
+    for col_name, col_def in migrations:
+        cur.execute(
+            f"ALTER TABLE users ADD COLUMN IF NOT EXISTS {col_name} {col_def}"
+        )
 
 
 def get_or_create_user(user_id: int, username: str = "", first_name: str = "Игрок", referrer_id: int | None = None):
@@ -537,6 +707,7 @@ async def health(request: web.Request):
         "mode": request.app.get("bot_mode"),
         "bot_username": BOT_USERNAME,
         "webapp_url": WEBAPP_URL,
+        "db_mode": DB_MODE,
     })
 
 
@@ -1161,6 +1332,10 @@ async def main():
     app["bot_mode"] = mode
     app.router.add_get("/", serve_index)
     app.router.add_get("/health", health)
+    app.router.add_get("/ping", health)
+    app.router.add_head("/", serve_index)
+    app.router.add_head("/health", health)
+    app.router.add_head("/ping", health)
     app.router.add_get("/api/me", api_me)
     app.router.add_post("/api/daily", api_daily)
     app.router.add_post("/api/promo", api_promo)
@@ -1201,7 +1376,7 @@ async def main():
             await bot.set_webhook(
                 url=webhook_url,
                 secret_token=webhook_secret,
-                drop_pending_updates=False,
+                drop_pending_updates=True,
                 allowed_updates=dp.resolve_used_update_types(),
             )
             logger.info("Webhook установлен: %s", webhook_url)
@@ -1221,7 +1396,9 @@ async def main():
             await bot.delete_webhook(drop_pending_updates=True)
             logger.info("Webhook сброшен (drop_pending_updates=True), запускаем polling...")
 
-            await dp.start_polling(bot, close_bot_session=False)
+            # Важно: на Render используется webhook-режим (BOT_MODE=auto + https WEBAPP_URL).
+            # Polling оставлен для локальной разработки. drop_pending_updates=True снижает шанс конфликтов.
+            await dp.start_polling(bot, allowed_updates=dp.resolve_used_update_types(), drop_pending_updates=True)
     finally:
         logger.info("Остановка сервера и закрытие сессии бота...")
         await runner.cleanup()
