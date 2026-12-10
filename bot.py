@@ -169,15 +169,48 @@ class _DBCursor:
             return query.replace("?", "%s")
         return query
 
+    def _rollback_if_postgres(self):
+        if self._mode != "postgres":
+            return
+        try:
+            # psycopg cursor -> connection.rollback()
+            conn_obj = getattr(self._inner, "connection", None)
+            if conn_obj is not None:
+                conn_obj.rollback()
+        except Exception:
+            pass
+
     def execute(self, query: str, params=None):
         q = self._adapt(query)
-        if params is None:
-            return self._inner.execute(q)
-        return self._inner.execute(q, params)
+        try:
+            if params is None:
+                return self._inner.execute(q)
+            return self._inner.execute(q, params)
+        except Exception as e:
+            # Если предыдущая команда в Postgres упала, транзакция становится aborted.
+            # Делаем rollback и один раз повторяем текущий запрос.
+            if self._mode == "postgres":
+                msg = str(e).lower()
+                is_aborted = "infailedsqltransaction" in type(e).__name__.lower() or "current transaction is aborted" in msg
+                self._rollback_if_postgres()
+                if is_aborted:
+                    if params is None:
+                        return self._inner.execute(q)
+                    return self._inner.execute(q, params)
+            raise
 
     def executemany(self, query: str, seq):
         q = self._adapt(query)
-        return self._inner.executemany(q, seq)
+        try:
+            return self._inner.executemany(q, seq)
+        except Exception as e:
+            if self._mode == "postgres":
+                msg = str(e).lower()
+                is_aborted = "infailedsqltransaction" in type(e).__name__.lower() or "current transaction is aborted" in msg
+                self._rollback_if_postgres()
+                if is_aborted:
+                    return self._inner.executemany(q, seq)
+            raise
 
     def executescript(self, script: str):
         # Только для SQLite
