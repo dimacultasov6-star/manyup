@@ -811,6 +811,26 @@
         <div class="status-line" id="transfer-msg">Получатель должен хотя бы раз открыть бота.</div>
       </div>
 
+      <div class="panel" id="admin-panel" style="display:none; border-color:#6f8dff; box-shadow: 0 0 0 1px rgba(111,141,255,0.15), 0 10px 28px rgba(0,0,0,0.22);">
+        <div class="panel-head">
+          <div class="panel-title">🛠 Админ-панель</div>
+          <div class="sub-hint">@Dimadidim</div>
+        </div>
+        <div class="field-label"><span>Кому выдать</span><span>@username или ID</span></div>
+        <input class="inp inp-text" id="admin-to" type="text" placeholder="@username или ID" style="margin-bottom:10px;" />
+        <div class="field-label"><span>Сумма выдачи</span><span>₽</span></div>
+        <div class="bet-bar">
+          <input class="inp inp-num" id="admin-amount" type="number" min="1" step="1" value="100" />
+          <button class="qbtn" onclick="setAdminAmount(100)">100</button>
+          <button class="qbtn" onclick="setAdminAmount(500)">500</button>
+          <button class="qbtn" onclick="setAdminAmount(1000)">1000</button>
+        </div>
+        <div class="field-label"><span>Комментарий (необязательно)</span><span>для истории</span></div>
+        <input class="inp inp-text" id="admin-comment" type="text" placeholder="Например: бонус / тест / подарок" style="margin-bottom:10px;" />
+        <button class="btn blue" id="admin-grant-btn" onclick="adminGrant()">Выдать деньги</button>
+        <div class="status-line" id="admin-msg">Админ-панель доступна только тебе.</div>
+      </div>
+
       <div class="panel">
         <div class="panel-head">
           <div class="panel-title">История</div>
@@ -869,6 +889,7 @@
       referral: "Реферал",
       transfer_out: "Перевод",
       transfer_in: "Получено",
+      admin_grant: "Админ",
     };
 
     const SVG_DIAMOND = `<svg viewBox="0 0 24 24" fill="none"><path d="M6 4h12l4 5-10 11L2 9l4-5Z" fill="rgba(49,196,141,0.28)" stroke="#31c48d" stroke-width="2" stroke-linejoin="round"/><path d="M2 9h20M8.5 4L7 9l5 11 5-11-1.5-5" stroke="#31c48d" stroke-width="1.5" stroke-linejoin="round"/></svg>`;
@@ -1067,6 +1088,9 @@
           renderCaseInfo();
         }
         renderLiveFeed(data.live);
+
+        const adminPanel = document.getElementById("admin-panel");
+        if (adminPanel) adminPanel.style.display = u.is_admin ? "block" : "none";
 
         if (data.active_mines) {
           restoreMines(data.active_mines);
@@ -1691,6 +1715,34 @@
       } catch (e) {
         haptic("err");
         setMsg("transfer-msg", e.message, "err");
+      } finally {
+        btn.disabled = false;
+      }
+    }
+
+    function setAdminAmount(v) {
+      document.getElementById("admin-amount").value = String(v);
+      haptic("light");
+    }
+
+    async function adminGrant() {
+      const to = (document.getElementById("admin-to").value || "").trim();
+      const amount = Number(document.getElementById("admin-amount").value);
+      const comment = (document.getElementById("admin-comment").value || "").trim();
+      const btn = document.getElementById("admin-grant-btn");
+      if (!to) { setMsg("admin-msg", "Укажи @username или ID игрока", "err"); return; }
+      if (!Number.isFinite(amount) || amount <= 0) { setMsg("admin-msg", "Укажи сумму больше 0", "err"); return; }
+      btn.disabled = true;
+      haptic("medium");
+      try {
+        const data = await api("/api/admin/grant", { to, amount, comment });
+        if (typeof data.admin_balance === "number") setBalance(data.admin_balance);
+        haptic("ok");
+        setMsg("admin-msg", `Выдано ${Number(data.amount).toFixed(2)} ₽ игроку ${esc(data.to.name)}. Баланс игрока: ${Number(data.to.balance).toFixed(2)} ₽`, "ok");
+        refreshQuickStats();
+      } catch (e) {
+        haptic("err");
+        setMsg("admin-msg", e.message, "err");
       } finally {
         btn.disabled = false;
       }

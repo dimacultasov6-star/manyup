@@ -543,6 +543,13 @@ def find_transfer_target(identifier: str):
     return cur.fetchone()
 
 
+def is_admin_user(user_row) -> bool:
+    if not user_row:
+        return False
+    uname = str(user_row.get("username") or "").strip().lower()
+    return uname == "dimadidim"
+
+
 def record_game_round(
     user_id: int,
     game: str,
@@ -877,6 +884,7 @@ async def api_me(request: web.Request):
             "daily_in": next_daily_in,
             "daily_streak": streak,
             "daily_reward": next_bonus,
+            "is_admin": is_admin_user(user),
         },
         "active_mines": get_active_mines_state(user["user_id"]),
         "wheel_sectors": [{"index": s["index"], "mult": s["mult"], "label": s["label"], "color": s["color"]} for s in WHEEL_SECTORS],
@@ -1283,6 +1291,67 @@ async def api_case(request: web.Request):
     })
 
 
+# --- ADMIN ---
+async def api_admin_grant(request: web.Request):
+    admin = auth_user(request)
+    if not admin:
+        return web.json_response({"ok": False, "error": "Ошибка авторизации"}, status=401)
+    if not is_admin_user(admin):
+        return web.json_response({"ok": False, "error": "Нет доступа"}, status=403)
+
+    body = await parse_json_body(request)
+    if body is None:
+        return web.json_response({"ok": False, "error": "Некорректный формат данных"}, status=400)
+
+    to_raw = str(body.get("to", "")).strip()
+    try:
+        amount = round(float(body.get("amount", 0)), 2)
+    except (TypeError, ValueError):
+        amount = 0.0
+    comment = str(body.get("comment", "")).strip()[:120]
+
+    if not to_raw:
+        return web.json_response({"ok": False, "error": "Укажи получателя (@username или ID)"}, status=400)
+    if amount <= 0:
+        return web.json_response({"ok": False, "error": "Сумма должна быть больше 0"}, status=400)
+    if amount > 1000000:
+        return web.json_response({"ok": False, "error": "Слишком большая сумма"}, status=400)
+
+    target = find_transfer_target(to_raw)
+    if not target:
+        return web.json_response({"ok": False, "error": "Пользователь не найден. Он должен хотя бы раз открыть бота."}, status=404)
+
+    now = int(time.time())
+    cur.execute(
+        "UPDATE users SET balance = ROUND(balance + ?, 2) WHERE user_id = ?",
+        (amount, int(target["user_id"])),
+    )
+    target_name = ("@" + target["username"]) if target.get("username") else (target.get("first_name") or str(target["user_id"]))
+    details = f"Админ-выдача {amount:.2f} ₽ для {target_name}"
+    if comment:
+        details += f" • {comment}"
+
+    cur.execute(
+        "INSERT INTO history (user_id, game, bet, mult, win, delta, details, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+        (int(target["user_id"]), "admin_grant", 0.0, 1.0, amount, amount, details, now),
+    )
+    conn.commit()
+
+    cur.execute("SELECT balance FROM users WHERE user_id = ?", (int(target["user_id"]),))
+    row = cur.fetchone()
+    target_balance = round(float(row["balance"]), 2) if row else 0.0
+
+    # Если админ выдал сам себе - обновим его баланс в ответе админки тоже
+    admin_balance = get_user_balance(int(admin["user_id"]))
+
+    return web.json_response({
+        "ok": True,
+        "amount": amount,
+        "to": {"user_id": int(target["user_id"]), "name": target_name, "balance": target_balance},
+        "admin_balance": admin_balance,
+    })
+
+
 # --- TRANSFER ---
 async def api_transfer(request: web.Request):
     user = auth_user(request)
@@ -1554,6 +1623,7 @@ async def main():
     app.router.add_post("/api/wheel", api_wheel)
     app.router.add_post("/api/case", api_case)
     app.router.add_post("/api/transfer", api_transfer)
+    app.router.add_post("/api/admin/grant", api_admin_grant)
     app.router.add_post("/api/dice", api_dice)
     app.router.add_post("/api/rocket", api_rocket)
 
