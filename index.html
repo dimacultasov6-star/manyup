@@ -293,6 +293,7 @@
 
     /* Cases */
     .case-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; margin-bottom: 12px; }
+    @media (max-width: 360px) { .case-grid { grid-template-columns: repeat(2, 1fr); } }
     .case-opt {
       background: #243450; border: 1px solid #425d86; border-radius: 12px;
       padding: 10px 6px; text-align: center; cursor: pointer; transition: 0.14s;
@@ -443,6 +444,36 @@
     }
     .dock-btn svg { width: 18px; height: 18px; stroke: currentColor; fill: none; stroke-width: 1.9; stroke-linecap: round; stroke-linejoin: round; }
     .dock-btn.active { background: linear-gradient(180deg, #4a8dff 0%, #3876dd 100%); color: #ffffff; }
+    /* Winter snow */
+    .snow-layer {
+      position: fixed;
+      inset: 0;
+      pointer-events: none;
+      z-index: 2;
+      overflow: hidden;
+    }
+    .snowflake {
+      position: absolute;
+      top: -12vh;
+      color: rgba(220, 238, 255, 0.85);
+      text-shadow: 0 0 6px rgba(180,220,255,0.25);
+      user-select: none;
+      animation-name: snowFall;
+      animation-timing-function: linear;
+      animation-iteration-count: infinite;
+      will-change: transform;
+    }
+    @keyframes snowFall {
+      0% { transform: translate3d(0, -10vh, 0) rotate(0deg); }
+      100% { transform: translate3d(var(--drift, 0px), 110vh, 0) rotate(180deg); }
+    }
+    .winter-chip {
+      display: inline-flex; align-items: center; gap: 6px;
+      padding: 5px 10px; border-radius: 999px;
+      background: rgba(79, 141, 255, 0.14);
+      border: 1px solid rgba(120, 170, 255, 0.25);
+      color: #d8ebff; font-size: 11px; font-weight: 700;
+    }
   </style>
 </head>
 <body>
@@ -577,10 +608,13 @@
           <div class="pill-stat" id="case-price-badge">20.00 ₽</div>
         </div>
 
-        <div class="case-grid">
+        <div class="case-grid" id="case-grid">
           <div class="case-opt active" onclick="selectCase('start', this)"><strong>Базовый</strong><span>20 ₽</span></div>
+          <div class="case-opt" onclick="selectCase('winter', this)"><strong>❄️ Зимний</strong><span>75 ₽</span></div>
           <div class="case-opt" onclick="selectCase('pro', this)"><strong>Премиум</strong><span>50 ₽</span></div>
+          <div class="case-opt" onclick="selectCase('elite', this)"><strong>Элитный</strong><span>100 ₽</span></div>
           <div class="case-opt" onclick="selectCase('vip', this)"><strong>VIP</strong><span>150 ₽</span></div>
+          <div class="case-opt" onclick="selectCase('mythic', this)"><strong>Мифический</strong><span>250 ₽</span></div>
         </div>
 
         <div class="reel-box" id="roulette-viewport">
@@ -761,6 +795,24 @@
 
       <div class="panel">
         <div class="panel-head">
+          <div class="panel-title">Перевод другу</div>
+          <div class="sub-hint">по @username или ID</div>
+        </div>
+        <div class="field-label"><span>Получатель</span><span>например @username</span></div>
+        <input class="inp inp-text" id="transfer-to" type="text" placeholder="@username или ID" style="margin-bottom:10px;" />
+        <div class="field-label"><span>Сумма</span><span>мин. 1 ₽</span></div>
+        <div class="bet-bar">
+          <input class="inp inp-num" id="transfer-amount" type="number" min="1" step="1" value="50" />
+          <button class="qbtn" onclick="setTransferAmount(50)">50</button>
+          <button class="qbtn" onclick="setTransferAmount(100)">100</button>
+          <button class="qbtn" onclick="setTransferAmount(250)">250</button>
+        </div>
+        <button class="btn green" id="transfer-btn" onclick="sendTransfer()">Перевести</button>
+        <div class="status-line" id="transfer-msg">Получатель должен хотя бы раз открыть бота.</div>
+      </div>
+
+      <div class="panel">
+        <div class="panel-head">
           <div class="panel-title">История</div>
           <button class="qbtn" style="height:30px;padding:0 10px;" onclick="loadHistory()">Обновить</button>
         </div>
@@ -815,6 +867,8 @@
       daily: "Бонус",
       promo: "Промокод",
       referral: "Реферал",
+      transfer_out: "Перевод",
+      transfer_in: "Получено",
     };
 
     const SVG_DIAMOND = `<svg viewBox="0 0 24 24" fill="none"><path d="M6 4h12l4 5-10 11L2 9l4-5Z" fill="rgba(49,196,141,0.28)" stroke="#31c48d" stroke-width="2" stroke-linejoin="round"/><path d="M2 9h20M8.5 4L7 9l5 11 5-11-1.5-5" stroke="#31c48d" stroke-width="1.5" stroke-linejoin="round"/></svg>`;
@@ -1008,6 +1062,8 @@
         if (data.wheel_sectors) buildWheelSVG(data.wheel_sectors);
         if (data.cases) {
           CASE_DATA = data.cases;
+          renderCaseInfo();
+        } else {
           renderCaseInfo();
         }
         renderLiveFeed(data.live);
@@ -1260,20 +1316,37 @@
 
     /* --- CASES --- */
     let CASE_DATA = {
-      start: { name: "Базовый", price: 20, items: [{label:"x0.4",rarity:"common"},{label:"x0.8",rarity:"common"},{label:"x1.5",rarity:"rare"},{label:"x2.5",rarity:"epic"},{label:"x5.0",rarity:"legendary"}] },
-      pro: { name: "Премиум", price: 50, items: [{label:"x0.3",rarity:"common"},{label:"x0.9",rarity:"common"},{label:"x1.6",rarity:"rare"},{label:"x3.0",rarity:"epic"},{label:"x7.0",rarity:"legendary"}] },
-      vip: { name: "VIP", price: 150, items: [{label:"x0.2",rarity:"common"},{label:"x0.8",rarity:"common"},{label:"x1.8",rarity:"rare"},{label:"x3.5",rarity:"epic"},{label:"x10.0",rarity:"legendary"}] },
+      start: { name: "Базовый", price: 20, items: [{label:"x0.2",rarity:"common"},{label:"x0.8",rarity:"common"},{label:"x1.2",rarity:"rare"},{label:"x2.0",rarity:"epic"},{label:"x4.0",rarity:"legendary"},{label:"x8.0",rarity:"legendary"}] },
+      winter:{ name: "Зимний",  price: 75, items: [{label:"x0.5",rarity:"common"},{label:"x1.0",rarity:"common"},{label:"x1.7",rarity:"rare"},{label:"x3.2",rarity:"epic"},{label:"x7.5",rarity:"legendary"},{label:"x15.0",rarity:"legendary"}] },
+      pro:   { name: "Премиум", price: 50, items: [{label:"x0.3",rarity:"common"},{label:"x0.9",rarity:"common"},{label:"x1.6",rarity:"rare"},{label:"x3.0",rarity:"epic"},{label:"x6.0",rarity:"legendary"},{label:"x12.0",rarity:"legendary"}] },
+      elite: { name: "Элитный", price: 100,items: [{label:"x0.2",rarity:"common"},{label:"x0.8",rarity:"common"},{label:"x1.8",rarity:"rare"},{label:"x3.5",rarity:"epic"},{label:"x8.0",rarity:"legendary"},{label:"x20.0",rarity:"legendary"}] },
+      vip:   { name: "VIP",     price: 150,items: [{label:"x0.2",rarity:"common"},{label:"x0.9",rarity:"common"},{label:"x2.0",rarity:"rare"},{label:"x4.0",rarity:"epic"},{label:"x10.0",rarity:"legendary"},{label:"x25.0",rarity:"legendary"}] },
+      mythic:{ name: "Мифический",price:250,items:[{label:"x0.1",rarity:"common"},{label:"x0.7",rarity:"common"},{label:"x2.2",rarity:"rare"},{label:"x5.0",rarity:"epic"},{label:"x12.0",rarity:"legendary"},{label:"x35.0",rarity:"legendary"}] },
     };
     const RAR_NAMES = { common: "Обычный", rare: "Редкий", epic: "Эпик", legendary: "Легенда" };
     let selectedCaseTier = "start";
     let caseBusy = false;
 
+    function renderCaseGrid() {
+      const grid = document.getElementById("case-grid");
+      if (!grid) return;
+      const order = ["start","winter","pro","elite","vip","mythic"];
+      const icons = {start:"📦", winter:"❄️", pro:"💎", elite:"⚡", vip:"👑", mythic:"🔮"};
+      grid.innerHTML = order.filter(k => CASE_DATA[k]).map(k => {
+        const t = CASE_DATA[k];
+        const active = k === selectedCaseTier ? "active" : "";
+        return `<div class="case-opt ${active}" onclick="selectCase('${k}', this)"><strong>${icons[k]||""} ${esc(t.name)}</strong><span>${Number(t.price).toFixed(0)} ₽</span></div>`;
+      }).join("");
+    }
+
     function renderCaseInfo() {
+      if (!CASE_DATA[selectedCaseTier]) selectedCaseTier = Object.keys(CASE_DATA)[0] || "start";
       const tier = CASE_DATA[selectedCaseTier];
+      renderCaseGrid();
       document.getElementById("case-price-badge").textContent = `${Number(tier.price).toFixed(2)} ₽`;
       document.getElementById("case-btn").textContent = `Открыть за ${Number(tier.price).toFixed(2)} ₽`;
       document.getElementById("case-odds").innerHTML = tier.items.map(i =>
-        `<span class="r-tag">${i.label}</span>`
+        `<span class="r-tag ${i.rarity === 'legendary' ? 'win' : ''}">${i.label}</span>`
       ).join("");
       buildIdleStrip(tier.items);
     }
@@ -1596,7 +1669,61 @@
     drawMines(false);
     updateDiceCalc();
     updateRocketCalc();
+    function setTransferAmount(v) {
+      document.getElementById("transfer-amount").value = String(v);
+      haptic("light");
+    }
+
+    async function sendTransfer() {
+      const to = (document.getElementById("transfer-to").value || "").trim();
+      const amount = Number(document.getElementById("transfer-amount").value);
+      const btn = document.getElementById("transfer-btn");
+      if (!to) { setMsg("transfer-msg", "Укажи @username или ID получателя", "err"); return; }
+      if (!Number.isFinite(amount) || amount < 1) { setMsg("transfer-msg", "Минимальная сумма перевода: 1 ₽", "err"); return; }
+      btn.disabled = true;
+      haptic("medium");
+      try {
+        const data = await api("/api/transfer", { to, amount });
+        setBalance(data.balance);
+        haptic("ok");
+        setMsg("transfer-msg", `Перевод ${Number(data.amount).toFixed(2)} ₽ отправлен для ${esc(data.to.name)}`, "ok");
+        refreshQuickStats();
+      } catch (e) {
+        haptic("err");
+        setMsg("transfer-msg", e.message, "err");
+      } finally {
+        btn.disabled = false;
+      }
+    }
+
+    function initSnow() {
+      const wrap = document.createElement("div");
+      wrap.className = "snow-layer";
+      wrap.id = "snow-layer";
+      const flakes = ["❄","❅","❆","•"];
+      const count = 26;
+      for (let i = 0; i < count; i++) {
+        const s = document.createElement("span");
+        s.className = "snowflake";
+        s.textContent = flakes[i % flakes.length];
+        const size = 10 + Math.random() * 12;
+        const left = Math.random() * 100;
+        const dur = 8 + Math.random() * 10;
+        const delay = Math.random() * 10;
+        const drift = (Math.random() * 40 - 20).toFixed(0) + "px";
+        s.style.left = left + "vw";
+        s.style.fontSize = size.toFixed(0) + "px";
+        s.style.animationDuration = dur.toFixed(2) + "s";
+        s.style.animationDelay = (-delay).toFixed(2) + "s";
+        s.style.setProperty("--drift", drift);
+        s.style.opacity = (0.25 + Math.random() * 0.55).toFixed(2);
+        wrap.appendChild(s);
+      }
+      document.body.appendChild(wrap);
+    }
+
     renderCaseInfo();
+    initSnow();
     loadMe();
   </script>
 </body>

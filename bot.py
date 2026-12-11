@@ -107,11 +107,12 @@ CASE_TIERS = {
         "name": "Базовый",
         "price": 20.0,
         "items": [
-            {"label": "x0.4", "mult": 0.4, "rarity": "common", "weight": 34},
+            {"label": "x0.2", "mult": 0.2, "rarity": "common", "weight": 30},
             {"label": "x0.8", "mult": 0.8, "rarity": "common", "weight": 28},
-            {"label": "x1.5", "mult": 1.5, "rarity": "rare", "weight": 21},
-            {"label": "x2.5", "mult": 2.5, "rarity": "epic", "weight": 12},
-            {"label": "x5.0", "mult": 5.0, "rarity": "legendary", "weight": 5},
+            {"label": "x1.2", "mult": 1.2, "rarity": "rare", "weight": 20},
+            {"label": "x2.0", "mult": 2.0, "rarity": "epic", "weight": 12},
+            {"label": "x4.0", "mult": 4.0, "rarity": "legendary", "weight": 8},
+            {"label": "x8.0", "mult": 8.0, "rarity": "legendary", "weight": 2},
         ],
     },
     "pro": {
@@ -119,11 +120,25 @@ CASE_TIERS = {
         "name": "Премиум",
         "price": 50.0,
         "items": [
-            {"label": "x0.3", "mult": 0.3, "rarity": "common", "weight": 32},
-            {"label": "x0.9", "mult": 0.9, "rarity": "common", "weight": 27},
+            {"label": "x0.3", "mult": 0.3, "rarity": "common", "weight": 30},
+            {"label": "x0.9", "mult": 0.9, "rarity": "common", "weight": 26},
             {"label": "x1.6", "mult": 1.6, "rarity": "rare", "weight": 22},
             {"label": "x3.0", "mult": 3.0, "rarity": "epic", "weight": 13},
-            {"label": "x7.0", "mult": 7.0, "rarity": "legendary", "weight": 6},
+            {"label": "x6.0", "mult": 6.0, "rarity": "legendary", "weight": 7},
+            {"label": "x12.0", "mult": 12.0, "rarity": "legendary", "weight": 2},
+        ],
+    },
+    "elite": {
+        "id": "elite",
+        "name": "Элитный",
+        "price": 100.0,
+        "items": [
+            {"label": "x0.2", "mult": 0.2, "rarity": "common", "weight": 28},
+            {"label": "x0.8", "mult": 0.8, "rarity": "common", "weight": 24},
+            {"label": "x1.8", "mult": 1.8, "rarity": "rare", "weight": 22},
+            {"label": "x3.5", "mult": 3.5, "rarity": "epic", "weight": 15},
+            {"label": "x8.0", "mult": 8.0, "rarity": "legendary", "weight": 8},
+            {"label": "x20.0", "mult": 20.0, "rarity": "legendary", "weight": 3},
         ],
     },
     "vip": {
@@ -131,11 +146,38 @@ CASE_TIERS = {
         "name": "VIP",
         "price": 150.0,
         "items": [
-            {"label": "x0.2", "mult": 0.2, "rarity": "common", "weight": 30},
-            {"label": "x0.8", "mult": 0.8, "rarity": "common", "weight": 26},
-            {"label": "x1.8", "mult": 1.8, "rarity": "rare", "weight": 23},
-            {"label": "x3.5", "mult": 3.5, "rarity": "epic", "weight": 14},
-            {"label": "x10.0", "mult": 10.0, "rarity": "legendary", "weight": 7},
+            {"label": "x0.2", "mult": 0.2, "rarity": "common", "weight": 28},
+            {"label": "x0.9", "mult": 0.9, "rarity": "common", "weight": 24},
+            {"label": "x2.0", "mult": 2.0, "rarity": "rare", "weight": 22},
+            {"label": "x4.0", "mult": 4.0, "rarity": "epic", "weight": 15},
+            {"label": "x10.0", "mult": 10.0, "rarity": "legendary", "weight": 8},
+            {"label": "x25.0", "mult": 25.0, "rarity": "legendary", "weight": 3},
+        ],
+    },
+    "winter": {
+        "id": "winter",
+        "name": "Зимний",
+        "price": 75.0,
+        "items": [
+            {"label": "x0.5", "mult": 0.5, "rarity": "common", "weight": 28},
+            {"label": "x1.0", "mult": 1.0, "rarity": "common", "weight": 24},
+            {"label": "x1.7", "mult": 1.7, "rarity": "rare", "weight": 22},
+            {"label": "x3.2", "mult": 3.2, "rarity": "epic", "weight": 14},
+            {"label": "x7.5", "mult": 7.5, "rarity": "legendary", "weight": 9},
+            {"label": "x15.0", "mult": 15.0, "rarity": "legendary", "weight": 3},
+        ],
+    },
+    "mythic": {
+        "id": "mythic",
+        "name": "Мифический",
+        "price": 250.0,
+        "items": [
+            {"label": "x0.1", "mult": 0.1, "rarity": "common", "weight": 26},
+            {"label": "x0.7", "mult": 0.7, "rarity": "common", "weight": 24},
+            {"label": "x2.2", "mult": 2.2, "rarity": "rare", "weight": 22},
+            {"label": "x5.0", "mult": 5.0, "rarity": "epic", "weight": 15},
+            {"label": "x12.0", "mult": 12.0, "rarity": "legendary", "weight": 9},
+            {"label": "x35.0", "mult": 35.0, "rarity": "legendary", "weight": 4},
         ],
     },
 }
@@ -472,7 +514,33 @@ def get_ref_count(user_id: int) -> int:
 
 def get_user_balance(user_id: int) -> float:
     cur.execute("SELECT balance FROM users WHERE user_id = ?", (user_id,))
-    return round(float(cur.fetchone()["balance"]), 2)
+    row = cur.fetchone()
+    if not row:
+        return 0.0
+    return round(float(row["balance"]), 2)
+
+
+def find_transfer_target(identifier: str):
+    raw = str(identifier or "").strip()
+    if not raw:
+        return None
+    # @username
+    if raw.startswith("@"):
+        uname = raw[1:].strip().lower()
+        if not uname:
+            return None
+        cur.execute("SELECT user_id, username, first_name, balance FROM users WHERE LOWER(username) = ?", (uname,))
+        return cur.fetchone()
+    # tg://user?id=123 or plain id
+    m = re.search(r"(\d{5,})", raw)
+    if m:
+        uid = int(m.group(1))
+        cur.execute("SELECT user_id, username, first_name, balance FROM users WHERE user_id = ?", (uid,))
+        return cur.fetchone()
+    # username without @
+    uname = raw.lower()
+    cur.execute("SELECT user_id, username, first_name, balance FROM users WHERE LOWER(username) = ?", (uname,))
+    return cur.fetchone()
 
 
 def record_game_round(
@@ -1215,6 +1283,86 @@ async def api_case(request: web.Request):
     })
 
 
+# --- TRANSFER ---
+async def api_transfer(request: web.Request):
+    user = auth_user(request)
+    if not user:
+        return web.json_response({"ok": False, "error": "Ошибка авторизации"}, status=401)
+
+    body = await parse_json_body(request)
+    if body is None:
+        return web.json_response({"ok": False, "error": "Некорректный формат данных"}, status=400)
+
+    to_raw = str(body.get("to", "")).strip()
+    try:
+        amount = round(float(body.get("amount", 0)), 2)
+    except (TypeError, ValueError):
+        amount = 0.0
+
+    if not to_raw:
+        return web.json_response({"ok": False, "error": "Укажи получателя (@username или ID)"}, status=400)
+    if amount < 1:
+        return web.json_response({"ok": False, "error": "Минимальная сумма перевода: 1 ₽"}, status=400)
+    if amount > 100000:
+        return web.json_response({"ok": False, "error": "Слишком большая сумма"}, status=400)
+    if float(user["balance"]) < amount:
+        return web.json_response({"ok": False, "error": "Недостаточно средств"}, status=400)
+
+    target = find_transfer_target(to_raw)
+    if not target:
+        return web.json_response({"ok": False, "error": "Пользователь не найден. Он должен хотя бы раз открыть бота."}, status=404)
+    if int(target["user_id"]) == int(user["user_id"]):
+        return web.json_response({"ok": False, "error": "Нельзя переводить самому себе"}, status=400)
+
+    # Свежий баланс отправителя
+    cur.execute("SELECT balance FROM users WHERE user_id = ?", (user["user_id"],))
+    sender_row = cur.fetchone()
+    if not sender_row:
+        return web.json_response({"ok": False, "error": "Пользователь не найден"}, status=400)
+    sender_balance = round(float(sender_row["balance"]), 2)
+    if sender_balance < amount:
+        return web.json_response({"ok": False, "error": "Недостаточно средств"}, status=400)
+
+    now = int(time.time())
+    # Списываем с проверкой баланса
+    cur.execute(
+        "UPDATE users SET balance = ROUND(balance - ?, 2) WHERE user_id = ? AND balance >= ?",
+        (amount, user["user_id"], amount),
+    )
+    cur.execute("SELECT balance FROM users WHERE user_id = ?", (user["user_id"],))
+    after_row = cur.fetchone()
+    sender_new_balance = round(float(after_row["balance"]), 2) if after_row else sender_balance
+    if sender_new_balance > round(sender_balance - amount + 0.01, 2):
+        conn.rollback()
+        return web.json_response({"ok": False, "error": "Не удалось выполнить перевод. Попробуй ещё раз."}, status=400)
+
+    # Зачисляем получателю
+    cur.execute(
+        "UPDATE users SET balance = ROUND(balance + ?, 2) WHERE user_id = ?",
+        (amount, int(target["user_id"])),
+    )
+
+    target_name = ("@" + target["username"]) if target.get("username") else (target.get("first_name") or str(target["user_id"]))
+    sender_name = ("@" + user["username"]) if user.get("username") else (user.get("first_name") or str(user["user_id"]))
+
+    cur.execute(
+        "INSERT INTO history (user_id, game, bet, mult, win, delta, details, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+        (user["user_id"], "transfer_out", amount, 1.0, 0.0, -amount, f"Перевод для {target_name}", now),
+    )
+    cur.execute(
+        "INSERT INTO history (user_id, game, bet, mult, win, delta, details, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+        (int(target["user_id"]), "transfer_in", 0.0, 1.0, amount, amount, f"Перевод от {sender_name}", now),
+    )
+    conn.commit()
+
+    return web.json_response({
+        "ok": True,
+        "balance": sender_new_balance,
+        "amount": amount,
+        "to": {"user_id": int(target["user_id"]), "name": target_name},
+    })
+
+
 # --- DICE ---
 async def api_dice(request: web.Request):
     user = auth_user(request)
@@ -1405,6 +1553,7 @@ async def main():
     app.router.add_post("/api/mines/cashout", api_mines_cashout)
     app.router.add_post("/api/wheel", api_wheel)
     app.router.add_post("/api/case", api_case)
+    app.router.add_post("/api/transfer", api_transfer)
     app.router.add_post("/api/dice", api_dice)
     app.router.add_post("/api/rocket", api_rocket)
 
